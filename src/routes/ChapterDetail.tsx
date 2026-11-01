@@ -10,8 +10,7 @@ import { scoreColor } from '@/components/viz/colors';
 import { useData } from '@/lib/useData';
 import { setLearned, toggleWeak } from '@/lib/actions';
 import { chapterStats, fmt, pct } from '@/lib/analytics';
-import { cardRetention, examDayRetention, formatInterval } from '@/lib/srs';
-import { daysBetween } from '@/lib/id';
+import { cardRetention, formatInterval, isReviewed } from '@/lib/srs';
 import { hubUrl } from '@/data/syllabus';
 import { cn } from '@/lib/cn';
 
@@ -36,9 +35,18 @@ export default function ChapterDetail() {
       <div className="px-4 py-3 space-y-3">
         <div className="grid grid-cols-3 gap-2">
           <Stat label="Learned" value={`${Math.round((st.learned / st.subtopics) * 100)}%`} sub={`${st.learned}/${st.subtopics}`} />
-          <Stat label="Recall now" value={<span style={{ color: scoreColor(st.retention === null ? null : st.retention * 100) }}>{pct(st.retention)}</span>} sub={`${st.inReview}/${st.sections} sections`} />
-          <Stat label="Quiz avg" value={pct(st.quizAvg)} sub={st.lapses ? `${st.lapses} lapses` : 'Log in Me tab'} />
+          <Stat label="Recall now" value={<span style={{ color: scoreColor(st.retention === null ? null : st.retention * 100) }}>{pct(st.retention)}</span>} sub={`${st.inReview} reviewed`} />
+          <Stat label="Last quiz" value={pct(st.lastQuiz)} sub={st.quizAvg !== null ? `avg ${pct(st.quizAvg)}` : 'Log in Me tab'} />
         </div>
+        {st.weakReason && (
+          <Link to={`/review/session?chapter=${ch.number}`} className="flex items-center justify-between rounded-xl bg-warn/10 border border-warn/40 px-3 py-2.5">
+            <span className="text-sm text-warn">
+              <span className="font-semibold">Weak chapter</span> · {st.weakReason}
+              <span className="block text-[11px] text-base-300">Re-learn the flagged subtopics, then drill the whole chapter.</span>
+            </span>
+            <Brain size={16} className="text-warn shrink-0" />
+          </Link>
+        )}
 
         {ch.resources.length > 0 && (
           <div className="flex flex-wrap gap-1.5">
@@ -56,10 +64,8 @@ export default function ChapterDetail() {
         )}
 
         {ch.sections.map((sec) => {
-          const card = d.cardMap.get(sec.id);
           const learned = sec.subtopics.filter((t) => d.stateMap.get(t.id)?.learnedAt).length;
-          const complete = learned === sec.subtopics.length;
-          const ret = card ? cardRetention(card, d.today) : null;
+          const due = sec.subtopics.filter((t) => (d.cardMap.get(t.id)?.due ?? '9999') <= d.today).length;
           return (
             <Card key={sec.id} id={`sec-${sec.id}`} className="scroll-mt-16">
               <CardContent className="pt-3.5">
@@ -68,28 +74,19 @@ export default function ChapterDetail() {
                     <p className="text-[11px] text-base-500 tabular-nums">{sec.code}</p>
                     <p className="text-[15px] font-semibold text-base-50">{sec.title}</p>
                   </div>
-                  {card ? (
-                    <Badge variant={card.due <= d.today ? 'warn' : 'neutral'}>{card.due <= d.today ? 'Due' : `Next ${fmt(card.due)}`}</Badge>
-                  ) : complete ? (
-                    <Badge variant="info">{sec.subtopics.some((t) => d.stateMap.get(t.id)?.learnedAt === d.today) ? 'First recall tomorrow' : 'First recall due'}</Badge>
-                  ) : (
+                  <div className="flex gap-1">
+                    {due > 0 && <Badge variant="warn">{due} due</Badge>}
                     <Badge variant="neutral" className="tabular-nums">
                       {learned}/{sec.subtopics.length}
                     </Badge>
-                  )}
+                  </div>
                 </div>
-                {card && (
-                  <p className="text-[11px] text-base-400 mt-1">
-                    Recall now <span style={{ color: scoreColor(ret! * 100) }}>{pct(ret)}</span> · memory lasts ~{formatInterval(Math.round(card.stability))} · {card.reps} review
-                    {card.reps === 1 ? '' : 's'}
-                    {card.lapses ? ` · ${card.lapses} lapse${card.lapses > 1 ? 's' : ''}` : ''} · exam day {pct(examDayRetention(card, d.plan.examDate))} if left
-                    {daysBetween(card.lastReview, d.today) > 0 ? ` · last ${daysBetween(card.lastReview, d.today)}d ago` : ' · reviewed today'}
-                  </p>
-                )}
                 <div className="mt-2.5 space-y-1">
                   {sec.subtopics.map((t) => {
                     const state = d.stateMap.get(t.id);
                     const done = !!state?.learnedAt;
+                    const card = d.cardMap.get(t.id);
+                    const ret = card && isReviewed(card) ? cardRetention(card, d.today) : null;
                     return (
                       <div key={t.id} className="flex items-center gap-2 py-1">
                         <button
@@ -99,9 +96,25 @@ export default function ChapterDetail() {
                         >
                           {done && <Check size={14} strokeWidth={3} />}
                         </button>
-                        <a href={hubUrl(d.exam, t.slug)} target="_blank" rel="noreferrer" className="flex-1 min-w-0 text-sm text-base-100 truncate">
-                          <span className="text-base-500 tabular-nums mr-1.5">{t.code}</span>
-                          {t.title}
+                        <a href={hubUrl(d.exam, t.slug)} target="_blank" rel="noreferrer" className="flex-1 min-w-0">
+                          <span className="block text-sm text-base-100 truncate">
+                            <span className="text-base-500 tabular-nums mr-1.5">{t.code}</span>
+                            {t.title}
+                          </span>
+                          {card && (
+                            <span className="block text-[10.5px] text-base-500 tabular-nums">
+                              {ret !== null ? (
+                                <>
+                                  recall <span style={{ color: scoreColor(ret * 100) }}>{pct(ret)}</span> · lasts ~{formatInterval(Math.round(card.stability))}
+                                  {card.lapses ? ` · ${card.lapses} lapse${card.lapses > 1 ? 's' : ''}` : ''}
+                                </>
+                              ) : (
+                                'first review'
+                              )}
+                              {' · '}
+                              {card.due <= d.today ? <span className="text-warn">due</span> : `next ${fmt(card.due)}`}
+                            </span>
+                          )}
                         </a>
                         <button
                           onClick={() => toggleWeak(t.id)}
@@ -114,7 +127,7 @@ export default function ChapterDetail() {
                     );
                   })}
                 </div>
-                {complete && (
+                {learned > 0 && (
                   <Link to={`/review/session?section=${encodeURIComponent(sec.id)}`} className="mt-2 inline-flex items-center gap-1.5 text-xs font-medium text-accent">
                     <Brain size={13} /> Review this section now
                   </Link>

@@ -79,7 +79,12 @@ export function effectiveLevel(s: Settings, today: string): Level {
 
 export const isDayOff = (s: Settings, date: string) => s.daysOff.includes(weekday(date));
 
+/** A short day (long shift, travel…): a 20-minute review keeps memory and the streak alive. */
+export const SHORT_DAY_MINUTES = 20;
+export const isShortDay = (s: Settings, date: string) => !!s.shortDays?.includes(date);
+
 export function targetMinutes(s: Settings, date: string): number {
+  if (isShortDay(s, date)) return SHORT_DAY_MINUTES;
   const def = levelDef(effectiveLevel(s, date));
   return isDayOff(s, date) ? def.dayOff : def.weekday;
 }
@@ -218,7 +223,8 @@ export function recommendLevel(s: Settings, byDate: Map<string, number>, overdue
 // Learning pace
 // ---------------------------------------------------------------------------------------------
 
-const dayWeight = (s: Settings, d: string) => (isDayOff(s, d) ? 2 : 1);
+/** Learning capacity of a day: days off count double, short days count zero (reviews only). */
+const dayWeight = (s: Settings, d: string) => (isShortDay(s, d) ? 0 : isDayOff(s, d) ? 2 : 1);
 
 export interface Pace {
   total: number;
@@ -249,7 +255,7 @@ export function pace(s: Settings, exam: Exam, states: SubtopicState[], today: st
   for (let d = from; d <= plan.learnBy; d = addDays(d, 1)) weighted += dayWeight(s, d);
   const required = weighted > 0 ? remainingIncludingToday / weighted : remainingIncludingToday;
   const phase = currentPhase(plan, exam.id, today);
-  const quotaToday = !phase.newContent || remainingIncludingToday === 0 ? 0 : Math.min(remainingIncludingToday, Math.max(2, Math.ceil(required * dayWeight(s, today))));
+  const quotaToday = !phase.newContent || remainingIncludingToday === 0 || isShortDay(s, today) ? 0 : Math.min(remainingIncludingToday, Math.max(2, Math.ceil(required * dayWeight(s, today))));
 
   const started = plan.startFrom > s.startedAt ? plan.startFrom : s.startedAt;
   const since = addDays(today, -13);
@@ -267,8 +273,9 @@ export function nextSubtopics(exam: Exam, states: SubtopicState[], n: number) {
   return exam.subtopics.filter((t) => !learned.has(t.id)).slice(0, n);
 }
 
+/** Overdue = a rated card past its due date. Never-rated cards are just waiting for their first review. */
 export function overdueCount(cards: Card[], today: string): number {
-  return cards.filter((c) => c.due < today).length;
+  return cards.filter((c) => c.reps > 0 && c.due < today).length;
 }
 
 /** Weighted study days (days off count double) from `from` to `to`, inclusive. */

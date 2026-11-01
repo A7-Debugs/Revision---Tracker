@@ -1,32 +1,40 @@
-import { EXAMS, SECTION_BY_ID, type Exam } from '@/data/syllabus';
+import { EXAMS, SUBTOPIC_BY_ID } from '@/data/syllabus';
 import type { Card, SubtopicState } from './types';
-import { pendingFirstReviews } from './actions';
 import { addDays, daysBetween } from './id';
 import { currentPhase, minutesByDate, pace, weightedDays, recommendLevel, streak, targetMinutes, weekStart, evalWeek, overdueCount, dayHit, isDayOff } from './plan';
-import { cardRetention, examDayRetention, isMastered } from './srs';
+import { cardRetention, examDayRetention, isMastered, isReviewed } from './srs';
 import type { AppData } from './useData';
 
 export interface QueueItem {
-  sectionId: string;
+  cardId: string;
   due: string;
   first: boolean;
+  weak: boolean;
   retention: number | null;
 }
 
-/** Everything due today: overdue first, then lowest predicted recall. First-time recalls go last. */
+/** Roughly how long one subtopic review takes, for planning. */
+export const REVIEW_MINUTES = 2;
+
+/** Everything due today in the focused exam. */
 export function reviewQueue(d: AppData): QueueItem[] {
-  return queueFor(d.exam, d.stateMap, d.cardMap, d.today);
+  return queueFor(d.cardMap, d.stateMap, d.today);
 }
 
-/** Due queue for any exam, given its states and cards. */
-export function queueFor(exam: Exam, stateMap: Map<string, SubtopicState>, cardMap: Map<string, Card>, today: string): QueueItem[] {
+/**
+ * Due queue: weak subtopics first, then lowest predicted recall, then first-time reviews. Within each group,
+ * subtopics from the same section stay together so related ideas are reviewed side by side.
+ */
+export function queueFor(cardMap: Map<string, Card>, stateMap: Map<string, SubtopicState>, today: string): QueueItem[] {
   const out: QueueItem[] = [];
-  for (const c of cardMap.values()) if (c.due <= today) out.push({ sectionId: c.id, due: c.due, first: false, retention: cardRetention(c, today) });
-  for (const p of pendingFirstReviews(exam, stateMap, cardMap)) if (p.due <= today) out.push({ sectionId: p.sectionId, due: p.due, first: true, retention: null });
-  return out.sort((a, b) => {
-    if (a.first !== b.first) return a.first ? 1 : -1;
-    return (a.retention ?? 1) - (b.retention ?? 1);
-  });
+  for (const c of cardMap.values()) {
+    if (c.due > today) continue;
+    const first = !isReviewed(c);
+    out.push({ cardId: c.id, due: c.due, first, weak: !!stateMap.get(c.id)?.weak, retention: first ? null : cardRetention(c, today) });
+  }
+  const group = (q: QueueItem) => (q.weak ? 0 : q.first ? 2 : 1);
+  const order = (id: string) => SUBTOPIC_BY_ID.get(id)?.code ?? id;
+  return out.sort((a, b) => group(a) - group(b) || (a.retention ?? 1) - (b.retention ?? 1) || order(a.cardId).localeCompare(order(b.cardId), undefined, { numeric: true }));
 }
 
 export function reviewsDoneToday(d: AppData): number {
@@ -38,15 +46,19 @@ export interface ChapterStat {
   title: string;
   subtopics: number;
   learned: number;
-  sections: number;
-  inReview: number;
+  inReview: number; // subtopics reviewed at least once
   mastered: number;
-  retention: number | null; // mean current recall of reviewed sections
+  retention: number | null; // mean current recall of reviewed subtopics
   examRetention: number | null;
   lapses: number;
   lastReviewed: string | null;
   weak: number;
   quizAvg: number | null;
+  lastQuiz: number | null;
+  /** Hard/Again share of the last 10 reviews in this chapter (null under 4 reviews). */
+  struggle: number | null;
+  /** Set when the chapter needs attention, with the reason. */
+  weakReason: string | null;
   /** 0..1 — coverage × memory, the per-chapter readiness. */
   readiness: number;
 }
@@ -54,31 +66,41 @@ export interface ChapterStat {
 export function chapterStats(d: AppData): ChapterStat[] {
   return d.exam.chapters.map((ch) => {
     const subs = ch.sections.flatMap((s) => s.subtopics);
-    const cards = ch.sections.map((s) => d.cardMap.get(s.id)).filter((c) => !!c);
+    const cards = subs.map((t) => d.cardMap.get(t.id)).filter((c): c is Card => !!c && isReviewed(c));
     const ret = cards.map((c) => cardRetention(c, d.today));
     const exRet = cards.map((c) => examDayRetention(c, d.plan.examDate));
-    const last = d.reviews.filter((r) => r.chapter === ch.number).at(-1)?.date ?? null;
+    const logs = d.reviews.filter((r) => r.chapter === ch.number && r.retrievability !== null);
     const quizzes = d.mocks.filter((m) => m.chapter === ch.number && m.maxScore > 0);
     const learned = subs.filter((t) => d.stateMap.get(t.id)?.learnedAt).length;
-    const sumRet = ch.sections.reduce((a, s) => {
-      const c = d.cardMap.get(s.id);
-      return a + (c ? cardRetention(c, d.today) : 0);
-    }, 0);
+    const weak = subs.filter((t) => d.stateMap.get(t.id)?.weak).length;
+    const last10 = logs.slice(-10);
+    const struggle = last10.length >= 4 ? last10.filter((r) => r.rating <= 2).length / last10.length : null;
+    const lastQuiz = quizzes.length ? quizzes.at(-1)!.score / quizzes.at(-1)!.maxScore : null;
+    const weakReason =
+      lastQuiz !== null && lastQuiz < 0.6
+        ? `latest quiz ${pct(lastQuiz)}`
+        : struggle !== null && struggle >= 0.5
+          ? `${pct(struggle)} of recent reviews Hard/Again`
+          : learned > 0 && weak / Math.max(1, learned) >= 0.3
+            ? `${weak} weak subtopics`
+            : null;
     return {
       number: ch.number,
       title: ch.title,
       subtopics: subs.length,
       learned,
-      sections: ch.sections.length,
       inReview: cards.length,
       mastered: cards.filter(isMastered).length,
       retention: ret.length ? mean(ret) : null,
       examRetention: exRet.length ? mean(exRet) : null,
       lapses: cards.reduce((a, c) => a + c.lapses, 0),
-      lastReviewed: last,
-      weak: subs.filter((t) => d.stateMap.get(t.id)?.weak).length,
+      lastReviewed: d.reviews.filter((r) => r.chapter === ch.number).at(-1)?.date ?? null,
+      weak,
       quizAvg: quizzes.length ? mean(quizzes.map((q) => q.score / q.maxScore)) : null,
-      readiness: sumRet / ch.sections.length,
+      lastQuiz,
+      struggle,
+      weakReason,
+      readiness: ret.reduce((a, b) => a + b, 0) / Math.max(1, subs.length),
     };
   });
 }
@@ -87,8 +109,8 @@ export interface Overview {
   coverage: number; // learned subtopics / all
   inReview: number;
   mastered: number;
-  memory: number | null; // mean recall of reviewed sections
-  readiness: number; // mean over ALL sections of current recall (unreviewed = 0)
+  memory: number | null; // mean recall of reviewed subtopics
+  readiness: number; // mean over ALL subtopics of current recall (unreviewed = 0)
   examFloor: number; // same, projected to exam day with no further reviews
   daysLeft: number;
   dueToday: number;
@@ -100,21 +122,44 @@ export interface Overview {
 export function overview(d: AppData): Overview {
   const byDate = minutesByDate(d.sessions);
   const p = pace(d.settings, d.exam, d.states, d.today);
-  const ret = d.cards.map((c) => cardRetention(c, d.today));
+  const reviewed = d.cards.filter(isReviewed);
+  const ret = reviewed.map((c) => cardRetention(c, d.today));
   const mocks = d.mocks.filter((m) => (m.kind === 'full-mock' || m.kind === 'past-paper') && m.maxScore > 0).slice(-3);
+  const n = Math.max(1, d.exam.subtopics.length);
   return {
     coverage: p.learned / p.total,
-    inReview: d.cards.length,
-    mastered: d.cards.filter(isMastered).length,
+    inReview: reviewed.length,
+    mastered: reviewed.filter(isMastered).length,
     memory: ret.length ? mean(ret) : null,
-    readiness: ret.reduce((a, b) => a + b, 0) / Math.max(1, d.exam.sections.length),
-    examFloor: d.cards.reduce((a, c) => a + examDayRetention(c, d.plan.examDate), 0) / Math.max(1, d.exam.sections.length),
+    readiness: ret.reduce((a, b) => a + b, 0) / n,
+    examFloor: reviewed.reduce((a, c) => a + examDayRetention(c, d.plan.examDate), 0) / n,
     daysLeft: daysBetween(d.today, d.plan.examDate),
     dueToday: reviewQueue(d).length,
     overdue: overdueCount(d.cards, d.today),
     streak: streak(d.settings, byDate, d.today),
     mockAvg: mocks.length ? mean(mocks.map((m) => m.score / m.maxScore)) : null,
   };
+}
+
+/** Practice = question practice + mocks: the activities that rehearse applying knowledge to exam scenarios. */
+export const PRACTICE_TARGET = 0.2;
+
+export function practiceShare(d: AppData, days = 7) {
+  const from = addDays(d.today, -(days - 1));
+  const recent = d.sessions.filter((s) => s.date >= from && s.date <= d.today);
+  const total = recent.reduce((a, s) => a + s.minutes, 0);
+  const practice = recent.filter((s) => s.kind === 'questions' || s.kind === 'mock');
+  const practiceMin = practice.reduce((a, s) => a + s.minutes, 0);
+  return { total, practiceMin, sessions: practice.length, share: total ? practiceMin / total : null };
+}
+
+/** Subtopics to re-study from recent quizzes: missed questions linked to a subtopic, last 30 days. */
+export function restudyList(d: AppData) {
+  const from = addDays(d.today, -30);
+  const ids = new Map<string, string>();
+  for (const m of d.mocks.filter((x) => x.date >= from))
+    for (const q of m.missed ?? []) if (q.subtopicId && SUBTOPIC_BY_ID.has(q.subtopicId)) ids.set(q.subtopicId, m.date);
+  return [...ids.keys()].filter((id) => d.stateMap.get(id)?.weak);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -152,14 +197,10 @@ export function heatmap(d: AppData, weeks = 18): HeatCell[][] {
 }
 
 export function reviewForecast(d: AppData, days = 14) {
-  const pending = pendingFirstReviews(d.exam, d.stateMap, d.cardMap);
   return Array.from({ length: days }, (_, i) => {
     const date = addDays(d.today, i);
-    const n =
-      i === 0
-        ? d.cards.filter((c) => c.due <= date).length + pending.filter((p) => p.due <= date).length
-        : d.cards.filter((c) => c.due === date).length + pending.filter((p) => p.due === date).length;
-    return { label: i === 0 ? 'Today' : shortDate(date), reviews: n };
+    const n = d.cards.filter((c) => (i === 0 ? c.due <= date : c.due === date)).length;
+    return { label: i === 0 ? 'Today' : shortDate(date), date, reviews: n, minutes: n * REVIEW_MINUTES };
   });
 }
 
@@ -219,11 +260,12 @@ export function insights(d: AppData): Insight[] {
   if (phase.newContent && p.remaining > 0) {
     if (p.onTrack === false) {
       const late = p.projectedFinish ? daysBetween(d.plan.learnBy, p.projectedFinish) : null;
+      const examGap = p.projectedFinish ? daysBetween(p.projectedFinish, d.plan.examDate) : null;
       out.push({
         w: 100,
         tone: 'bad',
         title: 'Behind pace for the syllabus',
-        body: `At your recent rate (${round1(p.recentRate)} subtopics/day) you'd finish new content ${late !== null ? `${late} days after` : 'well after'} your ${fmt(d.plan.learnBy)} target. You need ~${round1(p.required)} per work day (double on days off). Level up, or use a day off to catch up.`,
+        body: `At your recent rate (${round1(p.recentRate)} subtopics/day) you'd finish new content on ${p.projectedFinish ? fmtYear(p.projectedFinish) : '—'}, ${late !== null ? `${late} days after` : 'well after'} your ${fmt(d.plan.learnBy)} target${examGap !== null && examGap < 28 ? `, leaving ${Math.max(0, examGap)} days before the exam` : ''}. You need ~${round1(p.required)} per work day (double on days off). Level up, or use days off to catch up.`,
       });
     } else if (p.onTrack) {
       out.push({
@@ -273,14 +315,59 @@ export function insights(d: AppData): Insight[] {
       });
   }
 
-  // Leech sections (forgotten repeatedly)
+  // Leech subtopics (forgotten repeatedly)
   const leeches = d.cards.filter((c) => c.lapses >= 3);
   if (leeches.length)
     out.push({
       w: 75,
       tone: 'warn',
-      title: `${leeches.length} section${leeches.length > 1 ? 's keep' : ' keeps'} slipping`,
-      body: `${leeches.slice(0, 3).map((c) => `${SECTION_BY_ID.get(c.id)?.code} ${SECTION_BY_ID.get(c.id)?.title}`).join(', ')} — forgotten 3+ times. Re-reading won't fix this; make your own summary or mnemonic, then test yourself with a question.`,
+      title: `${leeches.length} subtopic${leeches.length > 1 ? 's keep' : ' keeps'} slipping`,
+      body: `${leeches.slice(0, 3).map((c) => `${SUBTOPIC_BY_ID.get(c.id)?.code} ${SUBTOPIC_BY_ID.get(c.id)?.title}`).join(', ')} — forgotten 3+ times. Re-reading won't fix this; make your own summary or mnemonic, then test yourself with a question.`,
+    });
+
+  // Weak chapters (auto-flagged)
+  const weakChs = stats.filter((c) => c.weakReason);
+  if (weakChs.length)
+    out.push({
+      w: 78,
+      tone: 'warn',
+      title: `Weak: ${weakChs.map((c) => `Ch ${c.number}`).join(', ')}`,
+      body: `${weakChs.map((c) => `Ch ${c.number} (${c.weakReason})`).join('; ')}. Re-learn the flagged subtopics from the Study Hub, do a Review → Weak areas session, then retake the chapter quiz.`,
+    });
+
+  // Rating calibration: lots of Hard and no Again usually means Again is being avoided.
+  const graded = d.reviews.filter((r) => r.retrievability !== null && r.date >= addDays(d.today, -21));
+  if (graded.length >= 10) {
+    const hard = graded.filter((r) => r.rating === 2).length / graded.length;
+    const again = graded.filter((r) => r.rating === 1).length;
+    if (hard >= 0.5 && again === 0)
+      out.push({
+        w: 72,
+        tone: 'warn',
+        title: `${pct(hard)} of reviews rated Hard, none Again`,
+        body: "If you had to look anything up or missed a key point, that's Again, not Hard. Pressing Hard tells the scheduler you know it, so it waits too long and the gap grows. Honest Agains bring it back tomorrow while it's still fixable.",
+      });
+  }
+
+  // Question practice share
+  const ps = practiceShare(d);
+  if (daysTracked >= 7 && ps.total >= 120 && (ps.share ?? 0) < PRACTICE_TARGET)
+    out.push({
+      w: 88,
+      tone: 'bad',
+      title: `Question practice: ${pct(ps.share ?? 0)} of this week's time`,
+      body: `${ps.practiceMin} of ${ps.total} minutes. The exam rewards applying knowledge to scenarios, and that's a separate skill from knowing the content. Aim for 2–3 sessions of 30–45 minutes a week (about ${Math.round(PRACTICE_TARGET * 100)}%+ of your time), on chapters you've already learned, weakest first.`,
+    });
+
+  // Weekly time trend
+  const wk = weeklyMinutes(d, 4);
+  const full = wk.slice(0, 3).map((w) => w.hours);
+  if (daysTracked >= 21 && full[2] < full[1] && full[1] < full[0])
+    out.push({
+      w: 58,
+      tone: 'warn',
+      title: 'Weekly study time is falling',
+      body: `${full.map((h) => `${h}h`).join(' → ')} over the last three weeks. On shift days, mark Today as a short day and do a 20-minute review. It keeps the streak and your memory going without a full session.`,
     });
 
   // Neglected learned chapters
@@ -356,6 +443,10 @@ export const round1 = (x: number) => Math.round(x * 10) / 10;
 export const pct = (x: number | null) => (x === null ? '—' : `${Math.round(x * 100)}%`);
 export function shortDate(date: string): string {
   return new Date(`${date}T12:00:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+}
+/** Date with the year, for projections that can land in a different year. */
+export function fmtYear(date: string): string {
+  return new Date(`${date}T12:00:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 }
 export function fmt(date: string): string {
   return new Date(`${date}T12:00:00`).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });

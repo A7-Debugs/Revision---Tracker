@@ -68,6 +68,8 @@ class RevisionDB extends Dexie {
           delete s.learnBy;
         });
       });
+    // v4: cards become one per subtopic (see repairCards in actions.ts, which converts the data at start-up).
+    this.version(4).stores({ cards: 'id, sectionId, exam, chapter, due' });
     // v3: AA Chapter 1 split from one placeholder into its real subtopics; Taxation plan gains a read-ahead.
     this.version(3).upgrade(async (tx) => {
       const placeholder = await tx.table('subtopics').get('aa:chapter-1-visual-overview');

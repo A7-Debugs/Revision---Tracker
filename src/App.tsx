@@ -3,6 +3,7 @@ import { HashRouter, Routes, Route } from 'react-router-dom';
 import { AppShell } from '@/components/layout/AppShell';
 import { ToastProvider } from '@/components/ui/Toaster';
 import { ensureSettings } from '@/lib/db';
+import { repairCards } from '@/lib/actions';
 
 import Today from '@/routes/Today';
 import Syllabus from '@/routes/Syllabus';
@@ -16,7 +17,9 @@ export default function App() {
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
-    ensureSettings().finally(() => setReady(true));
+    ensureSettings()
+      .then(repairCards)
+      .finally(() => setReady(true));
   }, []);
 
   if (!ready) {

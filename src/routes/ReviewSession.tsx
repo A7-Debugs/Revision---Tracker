@@ -5,11 +5,11 @@ import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { useToast } from '@/components/ui/Toaster';
 import { examSlice, useData, type AppData } from '@/lib/useData';
-import { rateSection, toggleWeak } from '@/lib/actions';
+import { rateCard, toggleWeak } from '@/lib/actions';
 import { queueFor, pct } from '@/lib/analytics';
-import { cardRetention, formatInterval, previewIntervals, RATING_HINT, RATING_LABEL } from '@/lib/srs';
+import { cardRetention, formatInterval, isReviewed, previewIntervals, RATING_HINT, RATING_LABEL } from '@/lib/srs';
 import type { Rating } from '@/lib/types';
-import { examOf, hubUrl, SECTION_BY_ID, type ExamId } from '@/data/syllabus';
+import { examOf, hubUrl, SECTION_BY_ID, SUBTOPIC_BY_ID, type ExamId } from '@/data/syllabus';
 import { cn } from '@/lib/cn';
 
 export default function ReviewSession() {
@@ -25,24 +25,35 @@ const RATING_STYLE: Record<Rating, string> = {
   4: 'bg-info/15 border-info/40 text-info',
 };
 
+/**
+ * Which cards to review, from the URL:
+ *   (none)          due queue of the focused exam      ?exam=tx   due queue of another exam
+ *   ?section=<id>   every learned subtopic in a section ?chapter=<n>  every learned subtopic in a chapter (weak first)
+ *   ?weak=1         every weak, learned subtopic of the focused exam
+ */
+function pickCards(d: AppData, params: URLSearchParams): string[] {
+  const examId = (params.get('exam') as ExamId | null) ?? d.exam.id;
+  const sl = examSlice(d, examId);
+  const learnedCards = (ids: string[]) => ids.filter((id) => sl.cardMap.has(id));
+  const weakFirst = (ids: string[]) => [...ids].sort((a, b) => Number(!!sl.stateMap.get(b)?.weak) - Number(!!sl.stateMap.get(a)?.weak));
+  const section = params.get('section');
+  if (section) return learnedCards(SECTION_BY_ID.get(section)?.subtopics.map((t) => t.id) ?? []);
+  const chapter = params.get('chapter');
+  if (chapter) return weakFirst(learnedCards(examOf(examId).chapterByNumber.get(Number(chapter))?.sections.flatMap((s) => s.subtopics.map((t) => t.id)) ?? []));
+  if (params.get('weak')) return learnedCards(examOf(examId).subtopics.filter((t) => sl.stateMap.get(t.id)?.weak).map((t) => t.id));
+  return queueFor(sl.cardMap, sl.stateMap, d.today).map((q) => q.cardId);
+}
+
 function Session({ d }: { d: AppData }) {
   const navigate = useNavigate();
   const toast = useToast();
   const [params] = useSearchParams();
-  // Snapshot the queue once so ratings don't reshuffle it mid-session.
-  const [ids] = useState<string[]>(() => {
-    const one = params.get('section');
-    if (one) return [one];
-    const examId = (params.get('exam') as ExamId | null) ?? d.exam.id;
-    const sl = examSlice(d, examId);
-    return queueFor(examOf(examId), sl.stateMap, sl.cardMap, d.today).map((q) => q.sectionId);
-  });
+  // Snapshot once so ratings don't reshuffle the list mid-session.
+  const [ids] = useState<string[]>(() => pickCards(d, params));
   const [idx, setIdx] = useState(0);
   const [revealed, setRevealed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [tally, setTally] = useState<Record<Rating, number>>({ 1: 0, 2: 0, 3: 0, 4: 0 });
-
-  const close = () => navigate(-1);
 
   if (idx >= ids.length) {
     const total = tally[1] + tally[2] + tally[3] + tally[4];
@@ -52,7 +63,7 @@ function Session({ d }: { d: AppData }) {
         <h1 className="text-2xl font-bold text-base-50">{total ? 'Reviews complete' : 'Nothing to review'}</h1>
         {total > 0 && (
           <p className="text-sm text-base-400 mt-2">
-            {total} section{total > 1 ? 's' : ''} · {tally[3] + tally[4]} recalled well · {tally[1]} to relearn
+            {total} subtopic{total > 1 ? 's' : ''} · {tally[3] + tally[4]} recalled well · {tally[1]} back tomorrow
           </p>
         )}
         <Button size="lg" className="mt-8 w-full max-w-xs" onClick={() => navigate('/', { replace: true })}>
@@ -62,11 +73,14 @@ function Session({ d }: { d: AppData }) {
     );
   }
 
-  const sec = SECTION_BY_ID.get(ids[idx])!;
-  const exam = examOf(sec.exam);
-  const ch = exam.chapterByNumber.get(sec.chapter)!;
-  const card = d.allCards.find((c) => c.id === sec.id) ?? null;
-  const ctx = { today: d.today, examDate: d.settings.exams[sec.exam].examDate, desiredRetention: d.settings.desiredRetention };
+  const t = SUBTOPIC_BY_ID.get(ids[idx])!;
+  const sec = SECTION_BY_ID.get(t.sectionId)!;
+  const exam = examOf(t.exam);
+  const ch = exam.chapterByNumber.get(t.chapter)!;
+  const card = d.allCards.find((c) => c.id === t.id) ?? null;
+  const reviewed = card && isReviewed(card);
+  const weak = !!d.allStates.find((x) => x.id === t.id)?.weak;
+  const ctx = { today: d.today, examDate: d.settings.exams[t.exam].examDate, desiredRetention: d.settings.desiredRetention };
   const preview = previewIntervals(card, ctx);
   const quiz = ch.resources.find((r) => r.label.startsWith('Summary'));
   const practice = exam.reviewMode === 'practice';
@@ -75,9 +89,9 @@ function Session({ d }: { d: AppData }) {
     if (busy) return;
     setBusy(true);
     try {
-      await rateSection(sec.id, g, d.settings);
-      setTally((t) => ({ ...t, [g]: t[g] + 1 }));
-      if (g === 1) toast(`${sec.code} back in ${formatInterval(preview[1])} — re-read the weak bits now`, 'info');
+      await rateCard(t.id, g, d.settings);
+      setTally((x) => ({ ...x, [g]: x[g] + 1 }));
+      if (g === 1) toast(`${t.code} back tomorrow. Re-read it now while it's fresh.`, 'info');
       setIdx((i) => i + 1);
       setRevealed(false);
     } finally {
@@ -89,7 +103,7 @@ function Session({ d }: { d: AppData }) {
     <div className="min-h-dvh flex flex-col bg-base-950">
       <header className="sticky top-0 z-20 bg-base-950/90 backdrop-blur-lg border-b border-base-800 safe-top">
         <div className="mx-auto max-w-lg flex items-center gap-3 h-14 px-3">
-          <button onClick={close} className="h-9 w-9 flex items-center justify-center rounded-lg text-base-300 hover:bg-base-800" aria-label="Close">
+          <button onClick={() => navigate(-1)} className="h-9 w-9 flex items-center justify-center rounded-lg text-base-300 hover:bg-base-800" aria-label="Close">
             <X size={20} />
           </button>
           <div className="flex-1 h-1.5 rounded-full bg-base-800 overflow-hidden">
@@ -101,60 +115,48 @@ function Session({ d }: { d: AppData }) {
         </div>
       </header>
 
-      <main className="flex-1 mx-auto w-full max-w-lg px-4 py-5 space-y-4 animate-fade-in" key={sec.id}>
+      <main className="flex-1 mx-auto w-full max-w-lg px-4 py-5 space-y-4 animate-fade-in" key={t.id}>
         <div>
           <p className="text-xs text-base-400">
-            {exam.code} · Ch {ch.number} · {ch.title}
+            {exam.code} · Ch {ch.number} · {sec.code} {sec.title}
           </p>
           <h1 className="text-2xl font-bold text-base-50 mt-1">
-            <span className="text-base-500 mr-2 tabular-nums">{sec.code}</span>
-            {sec.title}
+            <span className="text-base-500 mr-2 tabular-nums">{t.code}</span>
+            {t.title}
           </h1>
           <div className="flex gap-1.5 mt-2">
-            {card ? <Badge variant="neutral">Recall now ~{pct(cardRetention(card, d.today))}</Badge> : <Badge variant="info">First recall</Badge>}
-            {card && card.lapses > 0 && <Badge variant="warn">{card.lapses} lapses</Badge>}
+            {reviewed ? <Badge variant="neutral">Recall now ~{pct(cardRetention(card, d.today))}</Badge> : <Badge variant="info">First review</Badge>}
+            {weak && <Badge variant="warn">Weak</Badge>}
+            {card && card.lapses > 0 && <Badge variant="danger">{card.lapses} lapses</Badge>}
           </div>
         </div>
 
         <div className="rounded-2xl bg-base-900 border border-base-800 p-4">
-          <p className="text-xs font-semibold uppercase tracking-wide text-base-500 mb-2">{revealed ? 'Check each point' : practice ? 'Work it from memory…' : 'Recall everything you can about…'}</p>
-          <div className="space-y-1">
-            {sec.subtopics.map((t) => {
-              const weak = d.allStates.find((x) => x.id === t.id)?.weak;
-              return (
-                <div key={t.id} className="flex items-center gap-2 py-1">
-                  <span className="text-xs text-base-500 tabular-nums w-12 shrink-0">{t.code}</span>
-                  <span className="text-sm text-base-100 flex-1">{t.title}</span>
-                  {revealed && (
-                    <>
-                      <button
-                        onClick={() => toggleWeak(t.id)}
-                        className={cn('h-7 w-7 rounded-md flex items-center justify-center', weak ? 'text-warn bg-warn/15' : 'text-base-600')}
-                        aria-label="Flag as weak"
-                      >
-                        <Flag size={13} />
-                      </button>
-                      <a href={hubUrl(exam, t.slug)} target="_blank" rel="noreferrer" className="h-7 w-7 rounded-md flex items-center justify-center text-base-300" aria-label="Open on Study Hub">
-                        <ExternalLink size={14} />
-                      </a>
-                    </>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-          {!revealed && (
-            <p className="text-xs text-base-400 mt-3 leading-relaxed">
+          <p className="text-xs font-semibold uppercase tracking-wide text-base-500 mb-2">{revealed ? 'Check it' : practice ? 'Work it from memory' : 'Recall it'}</p>
+          {!revealed ? (
+            <p className="text-sm text-base-300 leading-relaxed">
               {practice
-                ? 'Without notes, write out the pro-forma / rules for this section, then work one short question on it (Study Hub quiz or a practice-kit question). Marks in this exam come from doing the computation, so describing it isn\'t enough.'
-                : "Write it down or say it out loud: definitions, the ISA, who's responsible, typical procedures, an example. Aim for 2–4 minutes before checking."}
+                ? 'Without notes, write the pro-forma or rule for this subtopic and work a quick example (or a Study Hub quiz question). Marks in this exam come from doing the computation.'
+                : "Write it down or say it out loud: the definition, the ISA or rule, who's responsible, typical procedures, an example. About 1–2 minutes, then check."}
             </p>
+          ) : (
+            <div className="space-y-2">
+              <a href={hubUrl(exam, t.slug)} target="_blank" rel="noreferrer" className="flex items-center justify-between rounded-xl bg-base-850 border border-base-700 px-3 py-2.5 text-sm text-base-100">
+                Open {t.code} on the Study Hub <ExternalLink size={14} />
+              </a>
+              <button
+                onClick={() => toggleWeak(t.id)}
+                className={cn('w-full flex items-center justify-between rounded-xl border px-3 py-2.5 text-sm', weak ? 'bg-warn/15 border-warn/40 text-warn' : 'bg-base-850 border-base-700 text-base-300')}
+              >
+                {weak ? 'Flagged as weak (tap to clear)' : 'Flag as weak'} <Flag size={14} />
+              </button>
+            </div>
           )}
         </div>
 
         {(revealed || practice) && quiz && (
           <a href={quiz.url} target="_blank" rel="noreferrer" className="flex items-center justify-between rounded-xl bg-base-850 border border-base-700 px-3 py-2.5 text-sm text-base-200">
-            Chapter {ch.number} flashcards & quiz on Study Hub <ExternalLink size={14} />
+            Chapter {ch.number} flashcards & quiz <ExternalLink size={14} />
           </a>
         )}
       </main>
@@ -166,20 +168,23 @@ function Session({ d }: { d: AppData }) {
               <Eye size={18} /> {practice ? "I've worked it — check" : "I've recalled it — check"}
             </Button>
           ) : (
-            <div className="grid grid-cols-4 gap-2">
-              {([1, 2, 3, 4] as Rating[]).map((g) => (
-                <button
-                  key={g}
-                  disabled={busy}
-                  onClick={() => rate(g)}
-                  title={RATING_HINT[g]}
-                  className={cn('rounded-xl border py-2.5 text-center active:scale-95 transition-transform disabled:opacity-50', RATING_STYLE[g])}
-                >
-                  <span className="block text-sm font-bold">{RATING_LABEL[g]}</span>
-                  <span className="block text-[11px] opacity-80 tabular-nums">{formatInterval(preview[g])}</span>
-                </button>
-              ))}
-            </div>
+            <>
+              <div className="grid grid-cols-4 gap-2">
+                {([1, 2, 3, 4] as Rating[]).map((g) => (
+                  <button
+                    key={g}
+                    disabled={busy}
+                    onClick={() => rate(g)}
+                    className={cn('rounded-xl border py-2 px-1 text-center active:scale-95 transition-transform disabled:opacity-50', RATING_STYLE[g])}
+                  >
+                    <span className="block text-sm font-bold">{RATING_LABEL[g]}</span>
+                    <span className="block text-[11px] opacity-80 tabular-nums">{formatInterval(preview[g])}</span>
+                    <span className="block text-[9.5px] leading-tight opacity-75 mt-0.5">{RATING_HINT[g]}</span>
+                  </button>
+                ))}
+              </div>
+              <p className="text-[10.5px] text-base-500 text-center mt-2">Had to look, or missed a key point? That's Again. Being honest here is what makes the schedule work.</p>
+            </>
           )}
         </div>
       </footer>

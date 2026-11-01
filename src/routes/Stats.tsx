@@ -139,6 +139,7 @@ export default function Stats() {
                     {c.learned}/{c.subtopics} learned · recall {pct(c.retention)} · exam-day floor {pct(c.examRetention)}
                     {c.lapses ? ` · ${c.lapses} lapses` : ''}
                     {c.weak ? ` · ${c.weak} weak` : ''}
+                    {c.weakReason && <span className="block text-warn">Weak: {c.weakReason}</span>}
                     {c.quizAvg !== null ? ` · quiz ${pct(c.quizAvg)}` : ''}
                   </p>
                 </Link>

@@ -12,10 +12,16 @@ app with its own data.
 
 - **Syllabus**: every chapter, section and subtopic from the ACCA Study Hub, each linked
   straight to its Study Hub page. Tick subtopics as you learn them and flag weak ones.
-- **Spaced repetition (FSRS)**: once every subtopic in a section is learned, the section joins your review schedule.
-  Recall it from memory, check against the Study Hub and flashcards, then rate it Again / Hard / Good / Easy. The
-  scheduler brings it back just before you'd forget it. Intervals are capped so nothing drifts past the exam, and
-  everything cycles at least every 10 days in the last 5 weeks.
+- **Spaced repetition (FSRS), one card per subtopic**: ticking a subtopic as learned creates its card, first review
+  the next day. Recall it (AA) or work it (TX), check on the Study Hub, then rate it honestly: Again if you had to look
+  or missed a key point, Hard only if you got all of it slowly. Intervals are capped so nothing drifts past the exam,
+  and everything cycles at least every 10 days in the last 5 weeks.
+- **Weak areas look after themselves**: two Hard/Again ratings in a row flag a subtopic (two Good/Easy clear it);
+  missed quiz questions linked to a subtopic flag it and bring it forward to today. A chapter is flagged weak when
+  its latest quiz is under 60%, half its recent reviews are Hard/Again, or 30%+ of its learned subtopics are weak.
+- **Question practice**: Today tracks practice sessions (target 2–3 a week, 20%+ of study time) and suggests the
+  weakest learned chapter. Sessions for learning, flashcards and questions must name a chapter.
+- **Short days**: on a long shift, mark Today as a short day — 20-minute target, reviews only, streak kept.
 - **Levels**: daily study volume (L1 45 min → L5 135 min on work days, more on days off). Level up after two full
   weeks of hitting your target. Phases raise the floor automatically: Revision phase (after the learn-by date) → L4,
   final 3 weeks → L5. Taxation's learning phase starts at L4 because its window is short.

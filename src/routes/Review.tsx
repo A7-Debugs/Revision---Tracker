@@ -1,16 +1,16 @@
 import { useNavigate } from 'react-router-dom';
-import { ArrowRight, Brain, CheckCircle2 } from 'lucide-react';
+import { ArrowRight, Brain, CheckCircle2, Flag } from 'lucide-react';
 import { TopBar } from '@/components/layout/TopBar';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { TrendBars } from '@/components/viz/Visuals';
 import { scoreColor } from '@/components/viz/colors';
-import { useData } from '@/lib/useData';
-import { pct, reviewForecast, reviewQueue, reviewsDoneToday, shortDate } from '@/lib/analytics';
-import { RATING_LABEL } from '@/lib/srs';
-import { SECTION_BY_ID } from '@/data/syllabus';
 import { ExamSwitch } from '@/components/study/ExamSwitch';
+import { useData } from '@/lib/useData';
+import { chapterStats, pct, REVIEW_MINUTES, reviewForecast, reviewQueue, reviewsDoneToday, shortDate } from '@/lib/analytics';
+import { RATING_LABEL } from '@/lib/srs';
+import { SECTION_BY_ID, SUBTOPIC_BY_ID } from '@/data/syllabus';
 
 export default function Review() {
   const d = useData();
@@ -19,6 +19,15 @@ export default function Review() {
   const queue = reviewQueue(d);
   const done = reviewsDoneToday(d);
   const recent = d.reviews.slice(-8).reverse();
+  const weakIds = d.exam.subtopics.filter((t) => d.stateMap.get(t.id)?.weak && d.cardMap.has(t.id)).map((t) => t.id);
+  const weakChapters = chapterStats(d).filter((c) => c.weakReason);
+  const forecast = reviewForecast(d);
+  const label = (id: string) => {
+    const t = SUBTOPIC_BY_ID.get(id);
+    if (t) return { code: t.code, title: t.title };
+    const s = SECTION_BY_ID.get(id); // reviews logged before cards were per-subtopic
+    return { code: s?.code ?? '', title: s?.title ?? '' };
+  };
 
   return (
     <div className="animate-fade-in">
@@ -34,7 +43,9 @@ export default function Review() {
                   </div>
                   <div className="flex-1">
                     <p className="text-lg font-bold text-base-50">{queue.length} due now</p>
-                    <p className="text-xs text-base-400">{done ? `${done} done today · ` : ''}Lowest recall first</p>
+                    <p className="text-xs text-base-400">
+                      ~{queue.length * REVIEW_MINUTES} min · {done ? `${done} done today · ` : ''}weak first, then lowest recall
+                    </p>
                   </div>
                 </div>
                 <Button size="lg" className="w-full mt-4" onClick={() => navigate('/review/session')}>
@@ -46,23 +57,61 @@ export default function Review() {
                 <CheckCircle2 size={28} className="text-accent" />
                 <div>
                   <p className="font-semibold text-base-50">All caught up</p>
-                  <p className="text-xs text-base-400">{done ? `${done} reviewed today.` : 'Nothing due.'} The schedule brings sections back just before you'd forget them.</p>
+                  <p className="text-xs text-base-400">{done ? `${done} reviewed today.` : 'Nothing due.'} Each subtopic comes back just before you'd forget it.</p>
                 </div>
               </div>
             )}
           </CardContent>
         </Card>
 
+        {(weakIds.length > 0 || weakChapters.length > 0) && (
+          <Card className="border-warn/30">
+            <CardHeader className="flex items-center justify-between">
+              <CardTitle className="flex items-center gap-2">
+                <Flag size={15} className="text-warn" /> Weak areas
+              </CardTitle>
+              {weakIds.length > 0 && (
+                <Button size="sm" variant="secondary" onClick={() => navigate('/review/session?weak=1')}>
+                  Drill {weakIds.length}
+                </Button>
+              )}
+            </CardHeader>
+            <CardContent className="pt-2 space-y-2">
+              {weakChapters.map((c) => (
+                <button
+                  key={c.number}
+                  onClick={() => navigate(`/review/session?chapter=${c.number}`)}
+                  className="w-full flex items-center justify-between rounded-lg bg-base-850 border border-base-800 px-3 py-2 text-left"
+                >
+                  <span className="text-sm text-base-100 min-w-0 truncate">
+                    Ch {c.number}. {c.title}
+                    <span className="block text-[11px] text-warn">{c.weakReason}</span>
+                  </span>
+                  <ArrowRight size={14} className="text-base-400 shrink-0" />
+                </button>
+              ))}
+              {weakIds.length > 0 && (
+                <p className="text-[11px] text-base-400 leading-relaxed">
+                  {weakIds.slice(0, 6).map((id) => label(id).code).join(', ')}
+                  {weakIds.length > 6 ? ` +${weakIds.length - 6} more` : ''}. Flagged automatically after two Hard/Again ratings in a row or a missed quiz question,
+                  and cleared after two Good/Easy in a row.
+                </p>
+              )}
+            </CardContent>
+          </Card>
+        )}
+
         {queue.length > 0 && (
           <div className="space-y-1.5">
-            {queue.map((q) => {
-              const sec = SECTION_BY_ID.get(q.sectionId)!;
+            {queue.slice(0, 30).map((q) => {
+              const l = label(q.cardId);
               return (
-                <div key={q.sectionId} className="flex items-center gap-3 rounded-xl bg-base-900 border border-base-800 px-3 py-2.5">
-                  <span className="text-xs text-base-400 tabular-nums w-9 shrink-0">{sec.code}</span>
-                  <span className="text-sm text-base-100 flex-1 truncate">{sec.title}</span>
+                <div key={q.cardId} className="flex items-center gap-3 rounded-xl bg-base-900 border border-base-800 px-3 py-2.5">
+                  <span className="text-xs text-base-400 tabular-nums w-12 shrink-0">{l.code}</span>
+                  <span className="text-sm text-base-100 flex-1 truncate">{l.title}</span>
+                  {q.weak && <Badge variant="warn">Weak</Badge>}
                   {q.first ? (
-                    <Badge variant="info">First</Badge>
+                    <Badge variant="info">New</Badge>
                   ) : (
                     <span className="text-xs font-semibold tabular-nums" style={{ color: scoreColor((q.retention ?? 0) * 100) }}>
                       {pct(q.retention)}
@@ -71,15 +120,20 @@ export default function Review() {
                 </div>
               );
             })}
+            {queue.length > 30 && <p className="text-xs text-base-500 text-center">+{queue.length - 30} more</p>}
           </div>
         )}
 
         <Card>
           <CardHeader>
-            <CardTitle>Coming up — next 14 days</CardTitle>
+            <CardTitle>Review load — next 14 days</CardTitle>
+            <p className="text-xs text-base-400">
+              Subtopics due each day (~{REVIEW_MINUTES} min each). Busiest: {forecast.slice(1).reduce((a, b) => (b.reviews > a.reviews ? b : a)).label} with{' '}
+              {Math.max(...forecast.slice(1).map((f) => f.reviews))}. Get ahead before a shift day by reviewing early.
+            </p>
           </CardHeader>
           <CardContent className="pt-2">
-            <TrendBars data={reviewForecast(d)} dataKey="reviews" color="#6ea8fe" />
+            <TrendBars data={forecast} dataKey="reviews" color="#6ea8fe" />
           </CardContent>
         </Card>
 
@@ -89,24 +143,29 @@ export default function Review() {
               <CardTitle>Recent reviews</CardTitle>
             </CardHeader>
             <CardContent className="pt-2 space-y-1.5">
-              {recent.map((r) => (
-                <div key={r.id} className="flex items-center gap-2 text-sm">
-                  <span className="text-base-500 text-xs w-14 shrink-0">{shortDate(r.date)}</span>
-                  <span className="text-base-200 flex-1 truncate">
-                    {SECTION_BY_ID.get(r.cardId)?.code} {SECTION_BY_ID.get(r.cardId)?.title}
-                  </span>
-                  <span className={r.rating === 1 ? 'text-danger' : r.rating === 2 ? 'text-warn' : 'text-accent'}>{RATING_LABEL[r.rating]}</span>
-                </div>
-              ))}
+              {recent.map((r) => {
+                const l = label(r.cardId);
+                return (
+                  <div key={r.id} className="flex items-center gap-2 text-sm">
+                    <span className="text-base-500 text-xs w-14 shrink-0">{shortDate(r.date)}</span>
+                    <span className="text-base-200 flex-1 truncate">
+                      {l.code} {l.title}
+                    </span>
+                    <span className={r.rating === 1 ? 'text-danger' : r.rating === 2 ? 'text-warn' : 'text-accent'}>{RATING_LABEL[r.rating]}</span>
+                  </div>
+                );
+              })}
             </CardContent>
           </Card>
         )}
 
         <div className="rounded-xl border border-base-800 p-3 text-xs text-base-400 leading-relaxed space-y-1.5">
           <p className="text-base-200 font-semibold">How a review works</p>
-          <p>1. See the section and its subtopic headings. Without looking, write or say everything you remember: definitions, ISA numbers, procedures, examples.</p>
-          <p>2. Check against the Study Hub and do that chapter's flashcards or quiz.</p>
-          <p>3. Rate it honestly. "Again" isn't a failure; it's what makes the schedule work. Each section comes back just before you'd forget it, and nothing is scheduled past the exam.</p>
+          <p>1. You see one subtopic. Without looking, recall it (AA) or work it (TX).</p>
+          <p>2. Open the Study Hub page and check.</p>
+          <p>
+            3. Rate it honestly. If you had to look or missed a key point, it's <span className="text-danger">Again</span>. "Hard" means you got all of it, just slowly. Two Hard/Again in a row flags it as weak.
+          </p>
         </div>
       </div>
     </div>

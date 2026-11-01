@@ -16,11 +16,12 @@ const DECAY = -0.5;
 const FACTOR = 19 / 81; // makes R(S, S) = 0.9
 
 export const RATING_LABEL: Record<Rating, string> = { 1: 'Again', 2: 'Hard', 3: 'Good', 4: 'Easy' };
+/** Honest rating guide — "Again" is the right answer whenever you had to look. */
 export const RATING_HINT: Record<Rating, string> = {
-  1: "Couldn't recall the key points",
-  2: 'Recalled with real effort / gaps',
-  3: 'Recalled the main points',
-  4: 'Instant, complete recall',
+  1: 'Missed a key point or had to look',
+  2: 'All key points, but slow / shaky',
+  3: 'All key points, normal effort',
+  4: 'Instant and complete',
 };
 
 const clamp = (x: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, x));
@@ -88,8 +89,8 @@ export interface ScheduleResult {
 }
 
 /** Schedule a card's first review (`card` null) or a subsequent one. */
-export function schedule(card: Pick<Card, 'stability' | 'difficulty' | 'lastReview'> | null, g: Rating, ctx: ScheduleContext): ScheduleResult {
-  if (!card) {
+export function schedule(card: Pick<Card, 'stability' | 'difficulty' | 'lastReview' | 'reps'> | null, g: Rating, ctx: ScheduleContext): ScheduleResult {
+  if (!card || card.reps === 0) {
     const s = W[g - 1];
     return { stability: s, difficulty: initDifficulty(g), interval: toInterval(s, ctx), retrievability: null };
   }
@@ -114,7 +115,10 @@ export function previewIntervals(card: Card | null, ctx: ScheduleContext): Recor
 
 export const dueDate = (today: string, interval: number) => addDays(today, interval);
 
-/** Current predicted recall for a card. */
+/** A card that's been rated at least once — only these have a meaningful memory model. */
+export const isReviewed = (card: Card) => card.reps > 0;
+
+/** Current predicted recall for a reviewed card. */
 export function cardRetention(card: Card, today: string): number {
   return retrievability(daysBetween(card.lastReview, today), card.stability);
 }

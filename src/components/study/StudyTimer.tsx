@@ -8,7 +8,7 @@ import { useToast } from '@/components/ui/Toaster';
 import { Chips } from '@/components/viz/Visuals';
 import { logSession } from '@/lib/actions';
 import { todayStr } from '@/lib/id';
-import { KIND_LABEL, type StudyKind } from '@/lib/types';
+import { CHAPTER_REQUIRED, KIND_LABEL, type StudyKind } from '@/lib/types';
 import { useData } from '@/lib/useData';
 
 const KEY = 'revision-timer-start';
@@ -90,7 +90,19 @@ export function StudyTimer() {
   );
 }
 
-export function LogStudyDialog({ open, onOpenChange, minutes }: { open: boolean; onOpenChange: (v: boolean) => void; minutes: number | null }) {
+export function LogStudyDialog({
+  open,
+  onOpenChange,
+  minutes,
+  presetKind,
+  presetChapter,
+}: {
+  open: boolean;
+  onOpenChange: (v: boolean) => void;
+  minutes: number | null;
+  presetKind?: StudyKind;
+  presetChapter?: number | null;
+}) {
   const toast = useToast();
   const d = useData();
   const [mins, setMins] = useState<string>('');
@@ -100,12 +112,22 @@ export function LogStudyDialog({ open, onOpenChange, minutes }: { open: boolean;
   const [note, setNote] = useState('');
 
   useEffect(() => {
-    if (open) {
-      setMins(minutes ? String(minutes) : '');
-      setDate(todayStr());
-      setNote('');
+    if (!open) return;
+    setMins(minutes ? String(minutes) : '');
+    setDate(todayStr());
+    setNote('');
+    if (presetKind) setKind(presetKind);
+    if (presetChapter !== undefined) setChapter(presetChapter === null ? 'none' : String(presetChapter));
+    else if (d) {
+      // Default to the chapter you're currently learning.
+      const next = d.exam.subtopics.find((t) => !d.stateMap.get(t.id)?.learnedAt);
+      setChapter(next ? String(next.chapter) : 'none');
     }
-  }, [open, minutes]);
+    // Seed the form only when the dialog opens; later prop/data changes mustn't overwrite what you've typed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  const needsChapter = CHAPTER_REQUIRED.includes(kind) && chapter === 'none';
 
   const save = async () => {
     const m = Number(mins);
@@ -130,11 +152,16 @@ export function LogStudyDialog({ open, onOpenChange, minutes }: { open: boolean;
           <Select value={kind} onValueChange={(v) => setKind(v as StudyKind)} options={Object.entries(KIND_LABEL).map(([value, label]) => ({ value, label }))} />
         </div>
         <div>
-          <label className="text-xs text-base-400 mb-1 block">{d?.exam.code ?? ''} chapter (optional)</label>
+          <label className={`text-xs mb-1 block ${needsChapter ? 'text-warn' : 'text-base-400'}`}>
+            {d?.exam.code ?? ''} chapter {CHAPTER_REQUIRED.includes(kind) ? '(required, so it counts towards chapter stats)' : '(optional)'}
+          </label>
           <Select
             value={chapter}
             onValueChange={setChapter}
-            options={[{ value: 'none', label: 'Mixed / none' }, ...(d?.exam.chapters ?? []).map((c) => ({ value: String(c.number), label: `${c.number}. ${c.title}` }))]}
+            options={[
+              ...(CHAPTER_REQUIRED.includes(kind) ? [] : [{ value: 'none', label: 'Mixed / several chapters' }]),
+              ...(d?.exam.chapters ?? []).map((c) => ({ value: String(c.number), label: `${c.number}. ${c.title}` })),
+            ]}
           />
         </div>
         <div>
@@ -142,7 +169,7 @@ export function LogStudyDialog({ open, onOpenChange, minutes }: { open: boolean;
           <Input type="date" value={date} max={todayStr()} onChange={(e) => setDate(e.target.value)} />
         </div>
         <Textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Note (optional)" />
-        <Button className="w-full" onClick={save} disabled={!Number(mins)}>
+        <Button className="w-full" onClick={save} disabled={!Number(mins) || needsChapter}>
           Save
         </Button>
       </div>

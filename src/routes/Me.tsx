@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, Circle, Download, ExternalLink, Plus, Trash2, Upload } from 'lucide-react';
 import { TopBar } from '@/components/layout/TopBar';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/Card';
@@ -11,13 +11,13 @@ import { Switch } from '@/components/ui/Switch';
 import { useToast } from '@/components/ui/Toaster';
 import { SectionTitle } from '@/components/viz/Visuals';
 import { useData, type AppData } from '@/lib/useData';
-import { deleteMock, deleteSession, saveMock, updateSettings } from '@/lib/actions';
+import { deleteMock, deleteSession, repairCards, saveMock, updateSession, updateSettings } from '@/lib/actions';
 import { exportJSON, importJSON, wipeAllData } from '@/lib/backup';
 import { ensureSettings } from '@/lib/db';
 import { activeExam, currentPhase, effectiveLevel, LEVELS, levelDef, minutesByDate, overdueCount, recommendLevel } from '@/lib/plan';
 import { fmt, pct, shortDate } from '@/lib/analytics';
 import { todayStr } from '@/lib/id';
-import { KIND_LABEL, type Level, type MockKind } from '@/lib/types';
+import { CHAPTER_REQUIRED, KIND_LABEL, type Level, type MockKind, type MockResult } from '@/lib/types';
 import { EXAMS, examOf, type ExamId } from '@/data/syllabus';
 import type { ExamPlan } from '@/lib/types';
 import { cn } from '@/lib/cn';
@@ -123,14 +123,17 @@ function LevelCard({ d }: { d: AppData }) {
   );
 }
 
+/** Results that are about one chapter must say which, or they can't feed chapter stats and weak flags. */
+const MOCK_NEEDS_CHAPTER: MockKind[] = ['chapter-quiz', 'section-b'];
+
 function Mocks({ d }: { d: AppData }) {
-  const [open, setOpen] = useState(false);
+  const [editing, setEditing] = useState<MockResult | null | 'new'>(null);
   const list = [...d.mocks].reverse();
   return (
     <div>
       <SectionTitle
         right={
-          <Button size="sm" variant="ghost" onClick={() => setOpen(true)}>
+          <Button size="sm" variant="ghost" onClick={() => setEditing('new')}>
             <Plus size={14} /> Add
           </Button>
         }
@@ -139,21 +142,24 @@ function Mocks({ d }: { d: AppData }) {
       </SectionTitle>
       {list.length === 0 ? (
         <p className="text-sm text-base-400 rounded-xl border border-dashed border-base-700 p-4 text-center">
-          Log Study Hub chapter quizzes and mocks here. They feed your chapter stats and the pass-mark trend.
+          Log Study Hub chapter quizzes and mocks here. Tick the questions you missed and link them to subtopics, and the app will tell you what to re-study.
         </p>
       ) : (
         <div className="space-y-1.5">
           {list.map((m) => {
             const p = m.maxScore ? m.score / m.maxScore : null;
+            const missingChapter = MOCK_NEEDS_CHAPTER.includes(m.kind) && !m.chapter;
             return (
               <div key={m.id} className="flex items-center gap-3 rounded-xl bg-base-900 border border-base-800 px-3 py-2.5">
-                <div className="flex-1 min-w-0">
+                <button className="flex-1 min-w-0 text-left" onClick={() => setEditing(m)}>
                   <p className="text-sm font-medium text-base-50 truncate">{m.title || MOCK_LABEL[m.kind]}</p>
                   <p className="text-[11px] text-base-400">
                     {shortDate(m.date)} · {MOCK_LABEL[m.kind]}
                     {m.chapter ? ` · Ch ${m.chapter}` : ''}
+                    {m.missed?.length ? ` · missed ${m.missed.map((x) => `Q${x.q}`).join(', ')}` : ''}
+                    {missingChapter && <span className="text-warn"> · tap to set chapter</span>}
                   </p>
-                </div>
+                </button>
                 <span className={cn('text-sm font-bold tabular-nums', p === null ? 'text-base-400' : p >= 0.5 ? 'text-accent' : 'text-danger')}>{pct(p)}</span>
                 <button onClick={() => deleteMock(m.id)} className="text-base-600 hover:text-danger" aria-label="Delete">
                   <Trash2 size={15} />
@@ -163,35 +169,85 @@ function Mocks({ d }: { d: AppData }) {
           })}
         </div>
       )}
-      <MockDialog d={d} open={open} onOpenChange={setOpen} />
+      <MockDialog d={d} editing={editing === 'new' ? null : editing} open={editing !== null} onOpenChange={(v) => !v && setEditing(null)} />
     </div>
   );
 }
 
-function MockDialog({ d, open, onOpenChange }: { d: AppData; open: boolean; onOpenChange: (v: boolean) => void }) {
+function MockDialog({ d, editing, open, onOpenChange }: { d: AppData; editing: MockResult | null; open: boolean; onOpenChange: (v: boolean) => void }) {
   const toast = useToast();
   const [kind, setKind] = useState<MockKind>('chapter-quiz');
   const [chapter, setChapter] = useState('none');
   const [score, setScore] = useState('');
-  const [max, setMax] = useState('100');
+  const [max, setMax] = useState('5');
   const [date, setDate] = useState(todayStr());
   const [title, setTitle] = useState('');
   const [notes, setNotes] = useState('');
+  const [missed, setMissed] = useState<Map<number, string | null>>(new Map());
+
+  useEffect(() => {
+    if (!open) return;
+    if (editing) {
+      setKind(editing.kind);
+      setChapter(editing.chapter ? String(editing.chapter) : 'none');
+      setScore(String(editing.score));
+      setMax(String(editing.maxScore));
+      setDate(editing.date);
+      setTitle(editing.title);
+      setNotes(editing.notes);
+      setMissed(new Map((editing.missed ?? []).map((x) => [x.q, x.subtopicId])));
+    } else {
+      // Default to the chapter you learned most recently — usually the one whose quiz you just did.
+      const last = [...d.states].filter((x) => x.learnedAt).sort((a, b) => a.learnedAt!.localeCompare(b.learnedAt!)).at(-1);
+      const lastCh = last ? d.exam.subtopics.find((t) => t.id === last.id)?.chapter : undefined;
+      setKind('chapter-quiz');
+      setChapter(lastCh ? String(lastCh) : 'none');
+      setScore('');
+      setMax('5');
+      setDate(todayStr());
+      setTitle('');
+      setNotes('');
+      setMissed(new Map());
+    }
+  }, [open, editing, d]);
+
+  const mx = Number(max);
+  const sc = Number(score);
+  const chapterObj = chapter === 'none' ? null : d.exam.chapterByNumber.get(Number(chapter));
+  const subtopicOptions = chapterObj ? chapterObj.sections.flatMap((s) => s.subtopics).map((t) => ({ value: t.id, label: `${t.code} ${t.title}` })) : [];
+  const needsChapter = MOCK_NEEDS_CHAPTER.includes(kind) && chapter === 'none';
+  const canTick = mx > 0 && mx <= 40 && Number.isInteger(mx);
+  const expectedMissed = score !== '' && Number.isInteger(mx - sc) ? mx - sc : null;
+
+  const toggleQ = (q: number) =>
+    setMissed((m) => {
+      const n = new Map(m);
+      if (n.has(q)) n.delete(q);
+      else n.set(q, null);
+      return n;
+    });
 
   const save = async () => {
-    const sc = Number(score);
-    const mx = Number(max);
-    if (!(mx > 0) || !(sc >= 0)) return;
-    await saveMock({ exam: d.exam.id, kind, chapter: chapter === 'none' ? null : Number(chapter), score: sc, maxScore: mx, date, title: title.trim(), notes: notes.trim() });
-    toast(`Saved — ${Math.round((sc / mx) * 100)}%`);
-    setScore('');
-    setTitle('');
-    setNotes('');
+    if (!(mx > 0) || !(sc >= 0) || needsChapter) return;
+    const list = [...missed.entries()].filter(([q]) => q <= mx).sort((a, b) => a[0] - b[0]).map(([q, subtopicId]) => ({ q, subtopicId }));
+    const flagged = await saveMock({
+      id: editing?.id,
+      exam: d.exam.id,
+      kind,
+      chapter: chapter === 'none' ? null : Number(chapter),
+      score: sc,
+      maxScore: mx,
+      date,
+      title: title.trim(),
+      notes: notes.trim(),
+      missed: list,
+    });
+    toast(`Saved — ${Math.round((sc / mx) * 100)}%${flagged ? ` · ${flagged} subtopic${flagged > 1 ? 's' : ''} to re-study` : ''}`);
     onOpenChange(false);
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange} title={`Log a ${d.exam.code} result`}>
+    <Dialog open={open} onOpenChange={onOpenChange} title={editing ? 'Edit result' : `Log a ${d.exam.code} result`}>
       <div className="space-y-3">
         <Select
           value={kind}
@@ -201,25 +257,74 @@ function MockDialog({ d, open, onOpenChange }: { d: AppData; open: boolean; onOp
           }}
           options={Object.entries(MOCK_LABEL).map(([value, label]) => ({ value, label }))}
         />
-        <Select
-          value={chapter}
-          onValueChange={setChapter}
-          options={[{ value: 'none', label: 'Whole syllabus / mixed' }, ...d.exam.chapters.map((c) => ({ value: String(c.number), label: `${c.number}. ${c.title}` }))]}
-        />
+        <div>
+          <label className={cn('text-xs mb-1 block', needsChapter ? 'text-warn' : 'text-base-400')}>
+            Chapter {MOCK_NEEDS_CHAPTER.includes(kind) ? '(required)' : '(optional)'}
+          </label>
+          <Select
+            value={chapter}
+            onValueChange={setChapter}
+            options={[
+              ...(MOCK_NEEDS_CHAPTER.includes(kind) ? [] : [{ value: 'none', label: 'Whole syllabus / mixed' }]),
+              ...d.exam.chapters.map((c) => ({ value: String(c.number), label: `${c.number}. ${c.title}` })),
+            ]}
+          />
+        </div>
         <div className="grid grid-cols-2 gap-2">
           <div>
             <label className="text-xs text-base-400 mb-1 block">Score</label>
-            <Input type="number" inputMode="decimal" value={score} onChange={(e) => setScore(e.target.value)} placeholder="e.g. 7" />
+            <Input type="number" inputMode="decimal" value={score} onChange={(e) => setScore(e.target.value)} placeholder="e.g. 3" />
           </div>
           <div>
             <label className="text-xs text-base-400 mb-1 block">Out of</label>
             <Input type="number" inputMode="decimal" value={max} onChange={(e) => setMax(e.target.value)} />
           </div>
         </div>
+
+        {canTick && (
+          <div>
+            <label className="text-xs text-base-400 mb-1.5 block">
+              Questions you got wrong{expectedMissed !== null && expectedMissed > 0 ? ` (${missed.size}/${expectedMissed} ticked)` : ''}
+            </label>
+            <div className="flex flex-wrap gap-1.5">
+              {Array.from({ length: mx }, (_, i) => i + 1).map((q) => (
+                <button
+                  key={q}
+                  type="button"
+                  onClick={() => toggleQ(q)}
+                  className={cn('h-8 min-w-8 px-2 rounded-lg text-xs font-semibold border tabular-nums', missed.has(q) ? 'bg-danger/20 border-danger/50 text-danger' : 'bg-base-850 border-base-700 text-base-300')}
+                >
+                  {q}
+                </button>
+              ))}
+            </div>
+            {missed.size > 0 && (
+              <div className="mt-2 space-y-1.5">
+                {[...missed.keys()]
+                  .sort((a, b) => a - b)
+                  .map((q) => (
+                    <div key={q} className="flex items-center gap-2">
+                      <span className="text-xs text-danger font-semibold w-8 shrink-0">Q{q}</span>
+                      <div className="flex-1 min-w-0">
+                        <Select
+                          value={missed.get(q) ?? 'none'}
+                          onValueChange={(v) => setMissed((m) => new Map(m).set(q, v === 'none' ? null : v))}
+                          options={[{ value: 'none', label: chapterObj ? 'Which subtopic did it test?' : 'Pick a chapter first' }, ...subtopicOptions]}
+                          className="h-9 text-sm"
+                        />
+                      </div>
+                    </div>
+                  ))}
+                <p className="text-[11px] text-base-500">Linked subtopics get flagged weak and come up for review today.</p>
+              </div>
+            )}
+          </div>
+        )}
+
         <Input type="date" value={date} max={todayStr()} onChange={(e) => setDate(e.target.value)} />
-        <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Name (optional), e.g. BPP Mock 1" />
-        <Textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Where did you lose marks?" />
-        <Button className="w-full" onClick={save} disabled={score === '' || !(Number(max) > 0)}>
+        <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Name (optional), e.g. Ch 2 quiz retake" />
+        <Textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Anything else about where marks went" />
+        <Button className="w-full" onClick={save} disabled={score === '' || !(mx > 0) || needsChapter}>
           Save
         </Button>
       </div>
@@ -228,28 +333,39 @@ function MockDialog({ d, open, onOpenChange }: { d: AppData; open: boolean; onOp
 }
 
 function StudyLog({ d }: { d: AppData }) {
-  const recent = [...d.sessions].sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt).slice(0, 10);
+  const recent = [...d.sessions].sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt).slice(0, 12);
   if (!recent.length) return null;
+  const chapterOptions = (examId: ExamId) => examOf(examId).chapters.map((c) => ({ value: String(c.number), label: `Ch ${c.number}. ${c.title}` }));
   return (
     <div>
       <SectionTitle>Recent study</SectionTitle>
       <div className="space-y-1.5">
-        {recent.map((s) => (
-          <div key={s.id} className="flex items-center gap-3 rounded-xl bg-base-900 border border-base-800 px-3 py-2">
-            <span className="text-xs text-base-500 w-14 shrink-0">{shortDate(s.date)}</span>
-            <div className="flex-1 min-w-0">
-              <p className="text-sm text-base-100 truncate">
-                {KIND_LABEL[s.kind]}
-                {s.chapter ? ` · Ch ${s.chapter}` : ''}
-              </p>
-              {s.note && <p className="text-[11px] text-base-400 truncate">{s.note}</p>}
+        {recent.map((s) => {
+          const missing = CHAPTER_REQUIRED.includes(s.kind) && !s.chapter;
+          return (
+            <div key={s.id} className={cn('rounded-xl bg-base-900 border px-3 py-2', missing ? 'border-warn/40' : 'border-base-800')}>
+              <div className="flex items-center gap-3">
+                <span className="text-xs text-base-500 w-14 shrink-0">{shortDate(s.date)}</span>
+                <div className="flex-1 min-w-0">
+                  <p className="text-sm text-base-100 truncate">
+                    {KIND_LABEL[s.kind]}
+                    {s.chapter ? ` · ${examOf(s.exam).code} Ch ${s.chapter}` : ''}
+                  </p>
+                  {s.note && <p className="text-[11px] text-base-400 truncate">{s.note}</p>}
+                </div>
+                <span className="text-sm font-semibold text-base-50 tabular-nums">{s.minutes}m</span>
+                <button onClick={() => deleteSession(s.id)} className="text-base-600 hover:text-danger" aria-label="Delete">
+                  <Trash2 size={15} />
+                </button>
+              </div>
+              {missing && (
+                <div className="mt-2">
+                  <Select value="" placeholder="Which chapter was this?" onValueChange={(v) => updateSession(s.id, { chapter: Number(v) })} options={chapterOptions(s.exam)} className="h-9 text-sm" />
+                </div>
+              )}
             </div>
-            <span className="text-sm font-semibold text-base-50 tabular-nums">{s.minutes}m</span>
-            <button onClick={() => deleteSession(s.id)} className="text-base-600 hover:text-danger" aria-label="Delete">
-              <Trash2 size={15} />
-            </button>
-          </div>
-        ))}
+          );
+        })}
       </div>
     </div>
   );
@@ -363,6 +479,7 @@ function SettingsCard({ d }: { d: AppData }) {
               if (!f) return;
               try {
                 await importJSON(f);
+                await repairCards();
                 toast('Backup restored');
               } catch (err) {
                 toast(err instanceof Error ? err.message : 'Restore failed', 'warn');

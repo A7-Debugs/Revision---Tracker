@@ -68,14 +68,14 @@ export default function Syllabus() {
                     <div className="flex-1 min-w-0">
                       <p className="text-sm font-semibold text-base-50 truncate">{ch.title}</p>
                       <p className="text-[11px] text-base-400 tabular-nums">
-                        {st.learned}/{st.subtopics} learned · {st.inReview}/{st.sections} in review
+                        {st.learned}/{st.subtopics} learned
                         {st.retention !== null && (
                           <>
                             {' · '}
                             <span style={{ color: scoreColor(st.retention * 100) }}>recall {pct(st.retention)}</span>
                           </>
                         )}
-                        {st.weak > 0 && <span className="text-warn"> · {st.weak} weak</span>}
+                        {st.weakReason ? <span className="text-warn"> · weak: {st.weakReason}</span> : st.weak > 0 && <span className="text-warn"> · {st.weak} weak</span>}
                       </p>
                     </div>
                     <ChevronRight size={18} className="text-base-500 shrink-0" />
