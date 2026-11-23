@@ -3,9 +3,10 @@ import { Link } from 'react-router-dom';
 import { ChevronRight, Search } from 'lucide-react';
 import { TopBar } from '@/components/layout/TopBar';
 import { Input } from '@/components/ui/Input';
-import { MiniBar } from '@/components/viz/Visuals';
 import { scoreColor } from '@/components/viz/colors';
-import { useData } from '@/lib/useData';
+import { useData, useMastery } from '@/lib/useData';
+import { rollup } from '@/engine/mastery';
+import { MasteryBar, MasteryLegend } from '@/components/study/Mastery';
 import { chapterStats, pct } from '@/lib/analytics';
 import { ExamSwitch } from '@/components/study/ExamSwitch';
 import { EmptyState } from '@/components/ui/EmptyState';
@@ -13,8 +14,11 @@ import { BookOpen } from 'lucide-react';
 
 export default function Syllabus() {
   const d = useData();
+  const mastery = useMastery(d);
   const [q, setQ] = useState('');
-  if (!d) return null;
+  if (!d || !mastery) return null;
+  const chapterRollup = (n: number) => rollup(d.exam.chapterByNumber.get(n)!.sections.flatMap((s) => s.subtopics).map((t) => mastery.get(t.id)!));
+  const examRollup = rollup([...mastery.values()]);
   const stats = chapterStats(d);
   const query = q.trim().toLowerCase();
   const hits = query ? d.exam.subtopics.filter((t) => `${t.code} ${t.title}`.toLowerCase().includes(query)).slice(0, 40) : [];
@@ -39,6 +43,22 @@ export default function Syllabus() {
           <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-base-400" />
           <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search subtopics (e.g. materiality, ISA 570)" className="pl-9" />
         </div>
+
+        {!query && d.exam.ready && (
+          <div className="rounded-2xl bg-base-900 border border-base-800 p-3 space-y-2">
+            <div className="flex items-baseline justify-between">
+              <p className="text-sm font-semibold text-base-50">Mastery</p>
+              <p className="text-xs text-base-400 tabular-nums">
+                score {examRollup.score}/100 · {examRollup.count['exam-ready']} exam ready · {examRollup.count.strong} strong
+              </p>
+            </div>
+            <MasteryBar r={examRollup} height={8} />
+            <MasteryLegend />
+            <p className="text-[10.5px] text-base-500 leading-relaxed">
+              Earned from evidence, not ticks: memory durability and recall accuracy from reviews, plus quiz and exam-style results. Exam ready needs all of them.
+            </p>
+          </div>
+        )}
 
         {query ? (
           <div className="space-y-1.5">
@@ -81,7 +101,7 @@ export default function Syllabus() {
                     <ChevronRight size={18} className="text-base-500 shrink-0" />
                   </div>
                   <div className="mt-2.5">
-                    <MiniBar value={st.learned / st.subtopics} color={done ? '#7ce281' : '#6ea8fe'} />
+                    <MasteryBar r={chapterRollup(ch.number)} />
                   </div>
                 </Link>
               );

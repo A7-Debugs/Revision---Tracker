@@ -57,7 +57,7 @@ export function currentPhase(plan: ExamPlan, exam: ExamId, today: string): Phase
   if (left <= 21)
     return { id: 'final', name: 'Final revision', focus: 'Full timed mocks, every due review, weakest chapters first. No new content.', floor: 5, newContent: false };
   if (today > plan.learnBy)
-    return { id: 'revise', name: 'Revision & practice', focus: 'Finish any stragglers, then question practice and exam-style scenarios. Reviews come first.', floor: 4, newContent: true };
+    return { id: 'revise', name: 'Revision & practice', focus: 'Finish any stragglers, then exam-style and mixed-topic questions, with planned reviews alongside.', floor: 4, newContent: true };
   if (today < plan.startFrom && plan.preview?.enabled && today >= plan.preview.from && today <= plan.preview.to)
     return {
       id: 'upcoming',
@@ -68,7 +68,7 @@ export function currentPhase(plan: ExamPlan, exam: ExamId, today: string): Phase
     };
   if (today < plan.startFrom)
     return { id: 'upcoming', name: 'Not started', focus: `Starts ${new Date(`${plan.startFrom}T12:00:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}. You can read ahead any time, but the main focus is the exam before it.`, floor: 1, newContent: false };
-  return { id: 'learn', name: 'Learn the syllabus', focus: 'Work through new subtopics in order. Do due reviews before new material.', floor: LEARN_FLOOR[exam], newContent: true };
+  return { id: 'learn', name: 'Learn the syllabus', focus: 'New subtopics in order, with the most important reviews first. Missed days are absorbed by recovery mode, not piled on.', floor: LEARN_FLOOR[exam], newContent: true };
 }
 
 /** Level that applies today: your chosen level, raised to the floor of the exam you're currently working towards. */
@@ -83,8 +83,17 @@ export const isDayOff = (s: Settings, date: string) => s.daysOff.includes(weekda
 export const SHORT_DAY_MINUTES = 20;
 export const isShortDay = (s: Settings, date: string) => !!s.shortDays?.includes(date);
 
+/** Illness, holiday or any period you've marked unavailable: no target, no streak penalty. */
+export const unavailableOn = (s: Settings, date: string) => (s.unavailable ?? []).find((u) => date >= u.from && date <= u.to) ?? null;
+
+/**
+ * Minutes available for study on a date — the single source of daily capacity.
+ * Unavailable → 0; short day → 20; otherwise your weekday availability if set, else the level's target.
+ */
 export function targetMinutes(s: Settings, date: string): number {
+  if (unavailableOn(s, date)) return 0;
   if (isShortDay(s, date)) return SHORT_DAY_MINUTES;
+  if (s.availability) return Math.max(0, s.availability.weekdayMinutes[weekday(date)] ?? 0);
   const def = levelDef(effectiveLevel(s, date));
   return isDayOff(s, date) ? def.dayOff : def.weekday;
 }
@@ -93,7 +102,8 @@ export function targetMinutes(s: Settings, date: string): number {
 // Daily outcome — mirrors the progress tracker's Missed / Minimum / Ideal.
 // ---------------------------------------------------------------------------------------------
 
-export type Hit = 'ideal' | 'min' | 'miss';
+/** 'rest' = no study expected (unavailable / zero availability): never breaks a streak. */
+export type Hit = 'ideal' | 'min' | 'miss' | 'rest';
 export const MIN_FRACTION = 0.5;
 
 export function minutesByDate(sessions: StudySession[]): Map<string, number> {
@@ -103,6 +113,7 @@ export function minutesByDate(sessions: StudySession[]): Map<string, number> {
 }
 
 export function dayHit(minutes: number, target: number): Hit {
+  if (target <= 0) return minutes > 0 ? 'ideal' : 'rest';
   if (minutes >= target) return 'ideal';
   if (minutes >= target * MIN_FRACTION) return 'min';
   return 'miss';
@@ -113,8 +124,10 @@ export function streak(s: Settings, byDate: Map<string, number>, today: string):
   let d = today;
   if (dayHit(byDate.get(d) ?? 0, targetMinutes(s, d)) === 'miss') d = addDays(d, -1);
   let n = 0;
-  while (d >= s.startedAt && dayHit(byDate.get(d) ?? 0, targetMinutes(s, d)) !== 'miss') {
-    n++;
+  while (d >= s.startedAt) {
+    const h = dayHit(byDate.get(d) ?? 0, targetMinutes(s, d));
+    if (h === 'miss') break;
+    if (h !== 'rest') n++; // rest days bridge the streak without counting
     d = addDays(d, -1);
   }
   return n;
@@ -153,8 +166,8 @@ export function evalWeek(s: Settings, byDate: Map<string, number>, start: string
     minutes += m;
     target += t;
     const h = dayHit(m, t);
-    if (h !== 'miss') daysHit++;
-    if (h === 'ideal') daysIdeal++;
+    if (h !== 'miss') daysHit++; // rest days don't count against you
+    if (h === 'ideal' || h === 'rest') daysIdeal++;
   }
   return { start, minutes, target, daysHit, daysIdeal, trackedDays };
 }
@@ -223,25 +236,34 @@ export function recommendLevel(s: Settings, byDate: Map<string, number>, overdue
 // Learning pace
 // ---------------------------------------------------------------------------------------------
 
-/** Learning capacity of a day: days off count double, short days count zero (reviews only). */
-const dayWeight = (s: Settings, d: string) => (isShortDay(s, d) ? 0 : isDayOff(s, d) ? 2 : 1);
+
+/** Share of a learning-phase day spent on new material; the rest is reviews and practice. */
+export const LEARN_SHARE = 0.5;
+/** Default minutes to learn one subtopic until your own logs calibrate it. */
+export const DEFAULT_MINUTES_PER_SUBTOPIC = 18;
 
 export interface Pace {
   total: number;
   learned: number;
   remaining: number;
   learnedToday: number;
-  /** New subtopics to learn today to finish by `learnBy`. */
+  /** New subtopics for today: your share of what's left, in proportion to today's time, capped by what fits. */
   quotaToday: number;
-  /** Subtopics per weighted study day required from today. */
+  /** Most subtopics today's learning time can hold. */
+  capacityToday: number;
+  /** Average subtopics per study day needed from today to finish by learn-by. */
   required: number;
+  /** Study days (capacity > 0) left until learn-by. */
+  studyDaysLeft: number;
   /** Average learned per day over the last 14 days. */
   recentRate: number;
   projectedFinish: string | null;
   onTrack: boolean | null;
 }
 
-export function pace(s: Settings, exam: Exam, states: SubtopicState[], today: string): Pace {
+export const learningMinutes = (s: Settings, date: string) => targetMinutes(s, date) * LEARN_SHARE;
+
+export function pace(s: Settings, exam: Exam, states: SubtopicState[], today: string, minutesPerSubtopic = DEFAULT_MINUTES_PER_SUBTOPIC): Pace {
   const plan = s.exams[exam.id];
   const learnedSet = new Set(states.filter((x) => x.learnedAt).map((x) => x.id));
   const total = exam.subtopics.length;
@@ -251,20 +273,35 @@ export function pace(s: Settings, exam: Exam, states: SubtopicState[], today: st
   const remainingIncludingToday = remaining + learnedToday;
 
   const from = today > plan.startFrom ? today : plan.startFrom;
-  let weighted = 0;
-  for (let d = from; d <= plan.learnBy; d = addDays(d, 1)) weighted += dayWeight(s, d);
-  const required = weighted > 0 ? remainingIncludingToday / weighted : remainingIncludingToday;
+  let capSum = 0;
+  let studyDaysLeft = 0;
+  for (let d = from; d <= plan.learnBy; d = addDays(d, 1)) {
+    const m = learningMinutes(s, d);
+    capSum += m;
+    if (m > 0) studyDaysLeft++;
+  }
+  const required = studyDaysLeft > 0 ? remainingIncludingToday / studyDaysLeft : remainingIncludingToday;
   const phase = currentPhase(plan, exam.id, today);
-  const quotaToday = !phase.newContent || remainingIncludingToday === 0 || isShortDay(s, today) ? 0 : Math.min(remainingIncludingToday, Math.max(2, Math.ceil(required * dayWeight(s, today))));
+  const todayMinutes = from === today ? learningMinutes(s, today) : 0;
+  const capacityToday = Math.floor(todayMinutes / Math.max(1, minutesPerSubtopic));
+  // Today's fair share of what's left, by how much time today has compared with the days ahead —
+  // but never more than today's time can hold. Falling behind re-plans; it doesn't pile on tasks.
+  const share = capSum > 0 ? Math.ceil((remainingIncludingToday * todayMinutes) / capSum) : remainingIncludingToday;
+  const quotaToday =
+    !phase.newContent || remainingIncludingToday === 0 || isShortDay(s, today) || todayMinutes === 0
+      ? 0
+      : Math.min(remainingIncludingToday, Math.max(1, Math.min(share, Math.max(1, capacityToday))));
 
+  // Recent pace over the last 14 days, not counting days marked unavailable (illness shouldn't distort it).
   const started = plan.startFrom > s.startedAt ? plan.startFrom : s.startedAt;
   const since = addDays(today, -13);
-  const window = Math.min(14, daysBetween(started, today) + 1);
-  const recent = states.filter((x) => x.learnedAt && x.learnedAt >= since && x.learnedAt >= started).length;
+  let window = 0;
+  for (let d = since > started ? since : started; d <= today; d = addDays(d, 1)) if (!unavailableOn(s, d)) window++;
+  const recent = states.filter((x) => x.learnedAt && x.learnedAt >= since && x.learnedAt >= started && x.id.startsWith(`${exam.id}:`)).length;
   const recentRate = window > 0 ? recent / window : 0;
   const projectedFinish = remaining === 0 ? today : recentRate > 0 ? addDays(today, Math.ceil(remaining / recentRate)) : null;
   const onTrack = remaining === 0 ? true : window < 5 ? null : projectedFinish !== null && projectedFinish <= plan.learnBy;
-  return { total, learned, remaining, learnedToday, quotaToday, required, recentRate, projectedFinish, onTrack };
+  return { total, learned, remaining, learnedToday, quotaToday, capacityToday, required, studyDaysLeft, recentRate, projectedFinish, onTrack };
 }
 
 /** Next unlearned subtopics in syllabus order. */
@@ -278,10 +315,10 @@ export function overdueCount(cards: Card[], today: string): number {
   return cards.filter((c) => c.reps > 0 && c.due < today).length;
 }
 
-/** Weighted study days (days off count double) from `from` to `to`, inclusive. */
-export function weightedDays(s: Settings, from: string, to: string): number {
+/** Days with any study time between `from` and `to`, inclusive. */
+export function studyDays(s: Settings, from: string, to: string): number {
   let n = 0;
-  for (let d = from; d <= to; d = addDays(d, 1)) n += dayWeight(s, d);
+  for (let d = from; d <= to; d = addDays(d, 1)) if (targetMinutes(s, d) > 0) n++;
   return n;
 }
 

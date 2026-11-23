@@ -4,6 +4,8 @@ import { db } from './db';
 import { todayStr } from './id';
 import { activeExam } from './plan';
 import type { Card, ExamPlan, MockResult, ReviewLog, Settings, StudySession, SubtopicState } from './types';
+import { buildDayPlan, type DayPlan } from '@/engine/dayplan';
+import { subtopicMastery, type Mastery } from '@/engine/mastery';
 import { examOf, SUBTOPIC_BY_ID, type Exam, type ExamId } from '@/data/syllabus';
 
 export interface AppData {
@@ -64,4 +66,38 @@ export function examSlice(d: AppData, examId: ExamId) {
   const states = d.allStates.filter((s) => s.id.startsWith(prefix));
   const cards = d.allCards.filter((c) => c.exam === examId && SUBTOPIC_BY_ID.has(c.id));
   return { states, stateMap: new Map(states.map((s) => [s.id, s])), cards, cardMap: new Map(cards.map((c) => [c.id, c])) };
+}
+
+/** Today's plan (reviews / learning / practice, recovery, schedule status), computed once per data change. */
+export function useDayPlan(d: AppData | undefined): DayPlan | undefined {
+  return useMemo(() => (d ? buildDayPlan(d) : undefined), [d]);
+}
+
+/** Mastery of every subtopic in the focused exam. */
+export function useMastery(d: AppData | undefined): Map<string, Mastery> | undefined {
+  return useMemo(() => (d ? masteryMap(d) : undefined), [d]);
+}
+
+export function masteryMap(d: AppData): Map<string, Mastery> {
+  const logsBy = new Map<string, ReviewLog[]>();
+  for (const r of d.reviews) {
+    const arr = logsBy.get(r.cardId) ?? [];
+    arr.push(r);
+    logsBy.set(r.cardId, arr);
+  }
+  const results = new Map<number, MockResult[]>();
+  for (const m of d.mocks) if (m.chapter) results.set(m.chapter, [...(results.get(m.chapter) ?? []), m]);
+  return new Map(
+    d.exam.subtopics.map((t) => [
+      t.id,
+      subtopicMastery({
+        state: d.stateMap.get(t.id),
+        card: d.cardMap.get(t.id),
+        logs: logsBy.get(t.id) ?? [],
+        chapterResults: results.get(t.chapter) ?? [],
+        subtopicId: t.id,
+        today: d.today,
+      }),
+    ]),
+  );
 }

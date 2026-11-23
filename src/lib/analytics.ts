@@ -1,8 +1,11 @@
 import { EXAMS, SUBTOPIC_BY_ID } from '@/data/syllabus';
 import type { Card, SubtopicState } from './types';
 import { addDays, daysBetween } from './id';
-import { currentPhase, minutesByDate, pace, weightedDays, recommendLevel, streak, targetMinutes, weekStart, evalWeek, overdueCount, dayHit, isDayOff } from './plan';
+import { currentPhase, minutesByDate, pace, studyDays, recommendLevel, streak, targetMinutes, weekStart, evalWeek, overdueCount, dayHit, isDayOff } from './plan';
 import { cardRetention, examDayRetention, isMastered, isReviewed } from './srs';
+import { buildDayPlan, loadOutlook } from '@/engine/dayplan';
+import { STATUS_TEXT } from '@/engine/planner';
+import { accuracyOf, OUTCOMES, outcomeOf } from '@/engine/grading';
 import type { AppData } from './useData';
 
 export interface QueueItem {
@@ -55,7 +58,7 @@ export interface ChapterStat {
   weak: number;
   quizAvg: number | null;
   lastQuiz: number | null;
-  /** Hard/Again share of the last 10 reviews in this chapter (null under 4 reviews). */
+  /** Share of the last 10 reviews in this chapter that were missed, partial or effortful (null under 4 reviews). */
   struggle: number | null;
   /** Set when the chapter needs attention, with the reason. */
   weakReason: string | null;
@@ -80,7 +83,7 @@ export function chapterStats(d: AppData): ChapterStat[] {
       lastQuiz !== null && lastQuiz < 0.6
         ? `latest quiz ${pct(lastQuiz)}`
         : struggle !== null && struggle >= 0.5
-          ? `${pct(struggle)} of recent reviews Hard/Again`
+          ? `${pct(struggle)} of recent reviews missed or a struggle`
           : learned > 0 && weak / Math.max(1, learned) >= 0.3
             ? `${weak} weak subtopics`
             : null;
@@ -230,10 +233,14 @@ export function mockSeries(d: AppData) {
     .map((m) => ({ label: shortDate(m.date), score: Math.round((m.score / m.maxScore) * 100), kind: m.kind }));
 }
 
-export function ratingMix(d: AppData) {
+/** How reviews turned out (excluding first reviews), by outcome. */
+export function outcomeMix(d: AppData) {
   const rs = d.reviews.filter((r) => r.retrievability !== null);
   const n = rs.length || 1;
-  return ([1, 2, 3, 4] as const).map((g) => ({ rating: g, share: rs.filter((r) => r.rating === g).length / n, count: rs.filter((r) => r.rating === g).length }));
+  return OUTCOMES.map((o) => {
+    const count = rs.filter((r) => outcomeOf(r) === o.id).length;
+    return { outcome: o.id, label: o.label, count, share: count / n };
+  });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -256,51 +263,92 @@ export function insights(d: AppData): Insight[] {
   const stats = chapterStats(d);
   const daysTracked = daysBetween(s.startedAt, d.today) + 1;
 
-  // Pace vs. learn-by deadline
+  // Schedule status from the backward planner (pace vs. learn-by, capacity, preparation time).
+  const plan = buildDayPlan(d);
+  const sched = plan.schedule;
   if (phase.newContent && p.remaining > 0) {
-    if (p.onTrack === false) {
-      const late = p.projectedFinish ? daysBetween(d.plan.learnBy, p.projectedFinish) : null;
-      const examGap = p.projectedFinish ? daysBetween(p.projectedFinish, d.plan.examDate) : null;
-      out.push({
-        w: 100,
-        tone: 'bad',
-        title: 'Behind pace for the syllabus',
-        body: `At your recent rate (${round1(p.recentRate)} subtopics/day) you'd finish new content on ${p.projectedFinish ? fmtYear(p.projectedFinish) : '—'}, ${late !== null ? `${late} days after` : 'well after'} your ${fmt(d.plan.learnBy)} target${examGap !== null && examGap < 28 ? `, leaving ${Math.max(0, examGap)} days before the exam` : ''}. You need ~${round1(p.required)} per work day (double on days off). Level up, or use days off to catch up.`,
-      });
-    } else if (p.onTrack) {
-      out.push({
-        w: 30,
-        tone: 'good',
-        title: 'On pace to finish the syllabus',
-        body: `Projected to finish new content by ${fmt(p.projectedFinish!)} — ahead of your ${fmt(d.plan.learnBy)} target, leaving time for question practice.`,
-      });
-    }
+    const tone: Insight['tone'] = sched.status === 'at-risk' ? 'bad' : sched.status.includes('behind') ? 'warn' : 'good';
+    out.push({
+      w: sched.status === 'at-risk' ? 100 : sched.status === 'significantly-behind' ? 92 : sched.status === 'slightly-behind' ? 70 : 30,
+      tone,
+      title: STATUS_TEXT[sched.status],
+      body: `${sched.headline}${sched.options[0] ? ` Best option: ${sched.options[0].title.toLowerCase()}.` : ''}`,
+    });
   }
+
+  // Evidence: how much is still recalled about a week after the last review.
+  const weekOld = d.reviews.filter((r) => r.retrievability !== null && r.elapsedDays >= 5 && r.elapsedDays <= 10);
+  if (weekOld.length >= 8) {
+    const kept = weekOld.filter((r) => accuracyOf(r) >= 0.9).length / weekOld.length;
+    out.push({
+      w: kept < 0.7 ? 66 : 28,
+      tone: kept >= 0.85 ? 'good' : kept >= 0.7 ? 'info' : 'warn',
+      title: `You retain ${pct(kept)} of material after about a week`,
+      body:
+        kept >= 0.85
+          ? `Based on ${weekOld.length} reviews 5–10 days after the previous one. Spacing is working; intervals will keep lengthening.`
+          : `Based on ${weekOld.length} reviews 5–10 days after the previous one. Healthy is ~85–90%. Spend more of each learning session on recall (close the book and explain) before moving on.`,
+    });
+  }
+
+  // Learning faster than consolidating: lots of new material, but its first reviews are failing.
+  const recentNew = new Set(d.states.filter((x) => x.learnedAt && x.learnedAt >= addDays(d.today, -14)).map((x) => x.id));
+  const firstTries = d.reviews.filter((r) => recentNew.has(r.cardId) && r.retrievability === null);
+  if (recentNew.size >= 8 && firstTries.length >= 6) {
+    const failed = firstTries.filter((r) => accuracyOf(r) < 0.9).length / firstTries.length;
+    if (failed >= 0.4)
+      out.push({
+        w: 74,
+        tone: 'warn',
+        title: 'New learning is outpacing consolidation',
+        body: `${pct(failed)} of first reviews of material learned in the last two weeks were missed or partial. Learn fewer subtopics per session and end each one with a 5-minute recall from memory.`,
+      });
+  }
+
+  // Review workload vs. the time set aside for it over the next two weeks.
+  const outlook = loadOutlook(d, plan, 14);
+  const dueSum = outlook.reduce((a, x) => a + x.due, 0);
+  const capSum = outlook.reduce((a, x) => a + x.capacity, 0);
+  if (capSum > 0 && dueSum > capSum * 1.2 && !plan.inRecovery)
+    out.push({
+      w: 64,
+      tone: 'warn',
+      title: 'Reviews are growing faster than your study time',
+      body: `${dueSum} reviews fall due in the next 14 days against room for about ${capSum}. The plan will spread them by priority, but adding a little study time, or slowing new learning slightly, keeps the backlog from building.`,
+    });
 
   // Later exams: warn early if their learning window is too short for their syllabus.
   for (const later of EXAMS.filter((e) => e.ready && s.exams[e.id].examDate > d.plan.examDate)) {
     const lp = s.exams[later.id];
     const lpace = pace(s, later, d.allStates, d.today);
-    const days = weightedDays(s, lp.startFrom > d.today ? lp.startFrom : d.today, lp.learnBy);
+    const days = studyDays(s, lp.startFrom > d.today ? lp.startFrom : d.today, lp.learnBy);
     const perDay = days > 0 ? lpace.remaining / days : lpace.remaining;
     if (lpace.remaining > 0 && perDay > 5)
       out.push({
         w: phase.id === 'learn' ? 40 : 68,
         tone: 'warn',
         title: `${later.name} window is tight`,
-        body: `${lpace.remaining} ${later.code} subtopics between ${fmt(lp.startFrom)} and ${fmt(lp.learnBy)} is ~${round1(perDay)} per work day. Reading ahead one ${later.code} chapter a week now (e.g. on a day off) would bring that down. Adjust dates in Me → Settings.`,
+        body: `${lpace.remaining} ${later.code} subtopics between ${fmt(lp.startFrom)} and ${fmt(lp.learnBy)} is ~${round1(perDay)} per study day. Reading ahead one ${later.code} chapter a week now (e.g. on a day off) would bring that down. Adjust dates in Me → Settings.`,
       });
   }
 
-  // Overdue backlog
-  if (ov.overdue >= 5)
-    out.push({
-      w: 90,
-      tone: 'bad',
-      title: `${ov.overdue} reviews overdue`,
-      body: 'Memory is decaying on these right now. Clear reviews before learning anything new — a 20-minute review block recovers far more marks than a new subtopic.',
-    });
-  else if (ov.overdue > 0) out.push({ w: 50, tone: 'warn', title: `${ov.overdue} review${ov.overdue > 1 ? 's' : ''} overdue`, body: 'Do these first in your next session.' });
+  // Review backlog: handled by recovery mode, so this explains rather than demands.
+  if (plan.inRecovery && plan.workload.recovery)
+    out.push(
+      plan.workload.recovery.clearsOn
+        ? {
+            w: 60,
+            tone: 'info',
+            title: `Recovery: ${plan.workload.backlog} reviews spread over ${plan.workload.recovery.days} study days`,
+            body: `${plan.workload.highPriority} are high priority and come first. New learning continues at a reduced pace until ${fmt(plan.workload.recovery.clearsOn)}.`,
+          }
+        : {
+            w: 90,
+            tone: 'bad',
+            title: 'Reviews exceed the time you have',
+            body: "The reviews falling due are more than your available time can absorb, so this backlog won't clear by itself. Add study time in Settings or slow new learning for a week.",
+          },
+    );
 
   // Weakest chapter (by recall, among reviewed)
   const reviewed = stats.filter((c) => c.retention !== null && c.inReview >= 1);
@@ -335,17 +383,18 @@ export function insights(d: AppData): Insight[] {
       body: `${weakChs.map((c) => `Ch ${c.number} (${c.weakReason})`).join('; ')}. Re-learn the flagged subtopics from the Study Hub, do a Review → Weak areas session, then retake the chapter quiz.`,
     });
 
-  // Rating calibration: lots of Hard and no Again usually means Again is being avoided.
+  // Rating calibration: lots of "difficult" and no misses usually means misses are being softened.
   const graded = d.reviews.filter((r) => r.retrievability !== null && r.date >= addDays(d.today, -21));
   if (graded.length >= 10) {
-    const hard = graded.filter((r) => r.rating === 2).length / graded.length;
-    const again = graded.filter((r) => r.rating === 1).length;
-    if (hard >= 0.5 && again === 0)
+    const outcomes = graded.map((r) => outcomeOf(r));
+    const difficult = outcomes.filter((o) => o === 'difficult').length / graded.length;
+    const misses = outcomes.filter((o) => o === 'incorrect' || o === 'partial').length;
+    if (difficult >= 0.5 && misses === 0)
       out.push({
         w: 72,
         tone: 'warn',
-        title: `${pct(hard)} of reviews rated Hard, none Again`,
-        body: "If you had to look anything up or missed a key point, that's Again, not Hard. Pressing Hard tells the scheduler you know it, so it waits too long and the gap grows. Honest Agains bring it back tomorrow while it's still fixable.",
+        title: `${pct(difficult)} of reviews rated Difficult, none missed`,
+        body: "If any key point was missing it's Partial; if you had to look it's Incorrect. Rating those as Difficult tells the scheduler you know it, so it waits too long and the gap grows.",
       });
   }
 

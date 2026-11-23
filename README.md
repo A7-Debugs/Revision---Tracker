@@ -58,6 +58,13 @@ Why it's set up this way:
   take time from AA.
 - **5 weeks of TX practice before June**: TX learning ends 2 May so question practice and mocks get a full five weeks.
 
+## Learning engine
+
+Pure, unit-tested modules in `src/engine` (see `docs/ROADMAP.md` for the audit and design):
+`grading` (5 review outcomes + confidence + recall time on top of FSRS), `priority` (forgetting risk, overdue,
+weakness, first review, foundation, exam weighting), `workload` (daily review capacity and recovery mode),
+`mastery` (evidence-based statuses), `planner` (backward exam plan, schedule status, re-plan options) and `dayplan`.
+
 ## Develop
 
 ```bash
@@ -65,6 +72,7 @@ npm install
 npm run dev
 npm run build   # typecheck + production build
 npm run lint
+npm test        # unit tests (Vitest), incl. DST and data-migration tests
 npm run icons   # regenerate PWA icons
 ```
 

@@ -21,6 +21,7 @@ import { CHAPTER_REQUIRED, KIND_LABEL, type Level, type MockKind, type MockResul
 import { EXAMS, examOf, type ExamId } from '@/data/syllabus';
 import type { ExamPlan } from '@/lib/types';
 import { cn } from '@/lib/cn';
+import { AvailabilityCard } from '@/components/study/AvailabilityCard';
 
 const MOCK_LABEL: Record<MockKind, string> = {
   'chapter-quiz': 'Chapter quiz',
@@ -37,7 +38,9 @@ export default function Me() {
     <div className="animate-fade-in">
       <TopBar title="Me" />
       <div className="px-4 py-3 space-y-4">
-        <LevelCard d={d} />
+        <AvailabilityCard s={d.settings} />
+        {/* Levels set targets until you enter your own availability; after that, availability is the source of truth. */}
+        {!d.settings.availability && <LevelCard d={d} />}
         <Mocks d={d} />
         <StudyLog d={d} />
         <SettingsCard d={d} />
@@ -412,6 +415,27 @@ function SettingsCard({ d }: { d: AppData }) {
               <p className="text-[11px] text-base-500">
                 New content {fmt(plan.startFrom)} → {fmt(plan.learnBy)}, then question practice and mocks until the exam on {fmt(plan.examDate)}.
               </p>
+              <div className="grid grid-cols-[1fr_88px] gap-2">
+                <div>
+                  <label className="text-[11px] text-base-400 mb-1 block">Exam format</label>
+                  <Input
+                    defaultValue={plan.format ?? ''}
+                    placeholder="e.g. 3h CBE: OT questions + scenarios"
+                    className="px-2 text-sm"
+                    onBlur={(ev) => set({ format: ev.target.value.trim() || undefined })}
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] text-base-400 mb-1 block">Target %</label>
+                  <Input
+                    type="number"
+                    inputMode="numeric"
+                    defaultValue={plan.targetScore ?? 50}
+                    className="px-2 text-sm text-center"
+                    onBlur={(ev) => set({ targetScore: Math.max(1, Math.min(100, Number(ev.target.value) || 50)) })}
+                  />
+                </div>
+              </div>
               {plan.preview && (
                 <div className="flex items-center gap-3 rounded-xl bg-base-850 border border-base-800 px-3 py-2">
                   <div className="flex-1 min-w-0">

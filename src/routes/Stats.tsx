@@ -16,12 +16,11 @@ import {
   mockSeries,
   overview,
   pct,
-  ratingMix,
+  outcomeMix,
   recallTrend,
   round1,
   weeklyMinutes,
 } from '@/lib/analytics';
-import { RATING_LABEL } from '@/lib/srs';
 import { KIND_LABEL, type StudyKind } from '@/lib/types';
 
 export default function Stats() {
@@ -95,10 +94,10 @@ export default function Stats() {
               </CardHeader>
               <CardContent className="pt-2">
                 <TrendLines data={recallTrend(d)} lines={[{ key: 'recall', name: 'Recall %', color: COLORS.accent }]} unit="%" target={85} domain={[0, 100]} />
-                <div className="grid grid-cols-4 gap-1.5 mt-3">
-                  {ratingMix(d).map((r) => (
-                    <div key={r.rating} className="text-center rounded-lg bg-base-850 py-1.5">
-                      <p className="text-[10px] text-base-500">{RATING_LABEL[r.rating]}</p>
+                <div className="grid grid-cols-5 gap-1.5 mt-3">
+                  {outcomeMix(d).map((r) => (
+                    <div key={r.outcome} className="text-center rounded-lg bg-base-850 py-1.5">
+                      <p className="text-[10px] text-base-500">{r.label}</p>
                       <p className="text-sm font-semibold text-base-100 tabular-nums">{r.count}</p>
                     </div>
                   ))}

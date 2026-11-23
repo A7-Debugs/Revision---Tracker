@@ -7,16 +7,18 @@ import { Badge } from '@/components/ui/Badge';
 import { TrendBars } from '@/components/viz/Visuals';
 import { scoreColor } from '@/components/viz/colors';
 import { ExamSwitch } from '@/components/study/ExamSwitch';
-import { useData } from '@/lib/useData';
-import { chapterStats, pct, REVIEW_MINUTES, reviewForecast, reviewQueue, reviewsDoneToday, shortDate } from '@/lib/analytics';
-import { RATING_LABEL } from '@/lib/srs';
+import { useData, useDayPlan } from '@/lib/useData';
+import { chapterStats, pct, reviewForecast, reviewsDoneToday, shortDate } from '@/lib/analytics';
+import { OUTCOME, outcomeOf } from '@/engine/grading';
 import { SECTION_BY_ID, SUBTOPIC_BY_ID } from '@/data/syllabus';
 
 export default function Review() {
   const d = useData();
+  const plan = useDayPlan(d);
   const navigate = useNavigate();
-  if (!d) return null;
-  const queue = reviewQueue(d);
+  if (!d || !plan) return null;
+  const w = plan.workload;
+  const queue = w.today.map((x) => ({ cardId: x.cardId, first: x.first, weak: x.weak, retention: x.priority.recall, reasons: x.priority.reasons }));
   const done = reviewsDoneToday(d);
   const recent = d.reviews.slice(-8).reverse();
   const weakIds = d.exam.subtopics.filter((t) => d.stateMap.get(t.id)?.weak && d.cardMap.has(t.id)).map((t) => t.id);
@@ -42,22 +44,36 @@ export default function Review() {
                     <Brain size={24} />
                   </div>
                   <div className="flex-1">
-                    <p className="text-lg font-bold text-base-50">{queue.length} due now</p>
+                    <p className="text-lg font-bold text-base-50">{queue.length} planned today</p>
                     <p className="text-xs text-base-400">
-                      ~{queue.length * REVIEW_MINUTES} min · {done ? `${done} done today · ` : ''}weak first, then lowest recall
+                      ~{w.estMinutesToday} min · {done ? `${done} done today · ` : ''}most at risk of being forgotten first
                     </p>
                   </div>
                 </div>
                 <Button size="lg" className="w-full mt-4" onClick={() => navigate('/review/session')}>
                   Start review <ArrowRight size={16} />
                 </Button>
+                {w.deferred.length > 0 && (
+                  <p className="text-[11px] text-base-400 mt-3 leading-relaxed">
+                    {w.backlog} due in total. {w.deferred.length} lower-priority reviews are spread over the next {w.recovery?.days ?? 1} study days so new learning can
+                    continue{w.safeToDefer ? `; ${w.safeToDefer} are still above 85% recall and safe to wait` : ''}.
+                  </p>
+                )}
               </>
             ) : (
               <div className="flex items-center gap-3">
                 <CheckCircle2 size={28} className="text-accent" />
                 <div>
-                  <p className="font-semibold text-base-50">All caught up</p>
-                  <p className="text-xs text-base-400">{done ? `${done} reviewed today.` : 'Nothing due.'} Each subtopic comes back just before you'd forget it.</p>
+                  <p className="font-semibold text-base-50">{w.deferred.length ? "Today's reviews done" : 'All caught up'}</p>
+                  <p className="text-xs text-base-400">
+                    {done ? `${done} reviewed today. ` : ''}
+                    {w.deferred.length ? `${w.deferred.length} more are scheduled over the coming days.` : 'Each subtopic comes back just before you would forget it.'}
+                  </p>
+                  {w.deferred.length > 0 && (
+                    <Button size="sm" variant="secondary" className="mt-2" onClick={() => navigate('/review/session?extra=1')}>
+                      I have time: review more
+                    </Button>
+                  )}
                 </div>
               </div>
             )}
@@ -93,8 +109,8 @@ export default function Review() {
               {weakIds.length > 0 && (
                 <p className="text-[11px] text-base-400 leading-relaxed">
                   {weakIds.slice(0, 6).map((id) => label(id).code).join(', ')}
-                  {weakIds.length > 6 ? ` +${weakIds.length - 6} more` : ''}. Flagged automatically after two Hard/Again ratings in a row or a missed quiz question,
-                  and cleared after two Good/Easy in a row.
+                  {weakIds.length > 6 ? ` +${weakIds.length - 6} more` : ''}. Flagged automatically after two struggling reviews in a row or a missed quiz question,
+                  and cleared after two complete recalls in a row.
                 </p>
               )}
             </CardContent>
@@ -111,7 +127,7 @@ export default function Review() {
                   <span className="text-sm text-base-100 flex-1 truncate">{l.title}</span>
                   {q.weak && <Badge variant="warn">Weak</Badge>}
                   {q.first ? (
-                    <Badge variant="info">New</Badge>
+                    <Badge variant="info">First</Badge>
                   ) : (
                     <span className="text-xs font-semibold tabular-nums" style={{ color: scoreColor((q.retention ?? 0) * 100) }}>
                       {pct(q.retention)}
@@ -128,7 +144,7 @@ export default function Review() {
           <CardHeader>
             <CardTitle>Review load — next 14 days</CardTitle>
             <p className="text-xs text-base-400">
-              Subtopics due each day (~{REVIEW_MINUTES} min each). Busiest: {forecast.slice(1).reduce((a, b) => (b.reviews > a.reviews ? b : a)).label} with{' '}
+              Subtopics falling due each day (~{plan.schedule.calibration.minutesPerReview.toFixed(1)} min each, from your log). Busiest: {forecast.slice(1).reduce((a, b) => (b.reviews > a.reviews ? b : a)).label} with{' '}
               {Math.max(...forecast.slice(1).map((f) => f.reviews))}. Get ahead before a shift day by reviewing early.
             </p>
           </CardHeader>
@@ -151,7 +167,7 @@ export default function Review() {
                     <span className="text-base-200 flex-1 truncate">
                       {l.code} {l.title}
                     </span>
-                    <span className={r.rating === 1 ? 'text-danger' : r.rating === 2 ? 'text-warn' : 'text-accent'}>{RATING_LABEL[r.rating]}</span>
+                    <span className={r.rating === 1 ? 'text-danger' : r.rating === 2 ? 'text-warn' : 'text-accent'}>{OUTCOME[outcomeOf(r)].label}</span>
                   </div>
                 );
               })}
@@ -164,8 +180,8 @@ export default function Review() {
           <p>1. You see one subtopic. Without looking, recall it (AA) or work it (TX).</p>
           <p>2. Open the Study Hub page and check.</p>
           <p>
-            3. Rate it honestly. If you had to look or missed a key point, it's <span className="text-danger">Again</span>. "Hard" means you got all of it, just slowly. Two Hard/Again in a row flags it as weak.
-          </p>
+            3. Rate it honestly: <span className="text-danger">Incorrect</span> if you had to look, <span className="text-warn">Partial</span> if key points were missing,
+            Difficult if it was all there but hard work. Incorrect items are re-learned and re-tested in the same session.</p>
         </div>
       </div>
     </div>

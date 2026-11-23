@@ -1,7 +1,8 @@
 import { db } from './db';
 import { newId, todayStr, addDays, daysBetween } from './id';
 import { schedule, type ScheduleContext } from './srs';
-import type { Card, MockResult, Rating, ReviewLog, Settings, StudySession, SubtopicState } from './types';
+import type { Card, Confidence, MockResult, Outcome, ReviewLog, Settings, StudySession, SubtopicState } from './types';
+import { isFailure, OUTCOME, outcomeOf } from '@/engine/grading';
 import { SECTION_BY_ID, SUBTOPIC_BY_ID } from '@/data/syllabus';
 
 /** A fresh, never-rated card: first review the day after the subtopic was learned. */
@@ -45,15 +46,24 @@ export async function toggleWeak(id: string): Promise<void> {
 }
 
 /**
- * Rate one subtopic card. Weak flags look after themselves: two Hard/Again ratings in a row flag it,
- * two Good/Easy in a row clear it.
+ * Record a review of one subtopic card.
+ *
+ * The outcome maps onto FSRS (see engine/grading.ts). Weak flags look after themselves: two struggling reviews in a
+ * row (incorrect / partial / difficult, at least one of them a failure) flag it; two complete/easy in a row clear it.
+ * `today` is injectable for tests.
  */
-export async function rateCard(cardId: string, rating: Rating, settings: Settings): Promise<Card> {
-  const today = todayStr();
+export async function rateCard(
+  cardId: string,
+  outcome: Outcome,
+  settings: Settings,
+  extra: { confidence?: Confidence; recallMs?: number } = {},
+  today = todayStr(),
+): Promise<Card> {
   const t = SUBTOPIC_BY_ID.get(cardId)!;
+  const def = OUTCOME[outcome];
   const ctx: ScheduleContext = { today, examDate: settings.exams[t.exam].examDate, desiredRetention: settings.desiredRetention };
   const existing = (await db.cards.get(cardId)) ?? newCard(cardId, addDays(today, -1));
-  const res = schedule(existing, rating, ctx);
+  const res = schedule(existing, def.grade, ctx, def.intervalFactor);
   const card: Card = {
     ...existing,
     stability: res.stability,
@@ -61,7 +71,8 @@ export async function rateCard(cardId: string, rating: Rating, settings: Setting
     due: addDays(today, res.interval),
     lastReview: today,
     reps: existing.reps + 1,
-    lapses: existing.lapses + (rating === 1 && existing.reps > 0 ? 1 : 0),
+    lapses: existing.lapses + (def.grade === 1 && existing.reps > 0 ? 1 : 0),
+    lastOutcome: outcome,
   };
   await db.transaction('rw', db.cards, db.reviews, db.subtopics, async () => {
     const prev = (await db.reviews.where('cardId').equals(cardId).sortBy('ts')).at(-1);
@@ -73,15 +84,22 @@ export async function rateCard(cardId: string, rating: Rating, settings: Setting
       chapter: t.chapter,
       date: today,
       ts: Date.now(),
-      rating,
+      rating: def.grade,
+      outcome,
+      accuracy: def.accuracy,
+      ...(extra.confidence ? { confidence: extra.confidence } : {}),
+      ...(extra.recallMs !== undefined ? { recallMs: Math.round(extra.recallMs) } : {}),
       elapsedDays: existing.reps > 0 ? Math.max(0, daysBetween(existing.lastReview, today)) : 0,
       retrievability: res.retrievability,
       stability: res.stability,
     });
     if (prev) {
+      const a = outcomeOf(prev);
+      const struggling = (o: Outcome) => o === 'incorrect' || o === 'partial' || o === 'difficult';
       const state = await db.subtopics.get(cardId);
-      if (rating <= 2 && prev.rating <= 2 && !state?.weak) await db.subtopics.put({ id: cardId, learnedAt: state?.learnedAt ?? today, weak: true });
-      if (rating >= 3 && prev.rating >= 3 && state?.weak) await db.subtopics.put({ id: cardId, learnedAt: state.learnedAt, weak: false });
+      if (struggling(a) && struggling(outcome) && (isFailure(a) || isFailure(outcome)) && !state?.weak)
+        await db.subtopics.put({ id: cardId, learnedAt: state?.learnedAt ?? today, weak: true });
+      if (!struggling(a) && !struggling(outcome) && state?.weak) await db.subtopics.put({ id: cardId, learnedAt: state.learnedAt, weak: false });
     }
   });
   return card;
@@ -188,4 +206,14 @@ export async function repairCards(): Promise<void> {
     if (put.length) await db.cards.bulkPut(put);
     if (weak.length) await db.subtopics.bulkPut(weak);
   });
+}
+
+/** Mark a period unavailable (illness, holiday…): no targets, no streak penalty, the plan works around it. */
+export async function addUnavailable(settings: Settings, from: string, to: string, reason: string): Promise<void> {
+  const list = settings.unavailable ?? [];
+  await updateSettings({ unavailable: [...list, { id: newId(), from, to: to < from ? from : to, reason: reason.trim() || 'Unavailable' }].sort((a, b) => a.from.localeCompare(b.from)) });
+}
+
+export async function removeUnavailable(settings: Settings, id: string): Promise<void> {
+  await updateSettings({ unavailable: (settings.unavailable ?? []).filter((u) => u.id !== id) });
 }

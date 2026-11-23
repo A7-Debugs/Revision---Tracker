@@ -76,8 +76,8 @@ export function maxInterval(ctx: ScheduleContext): number {
   return Math.max(1, Math.min(60, left - 7));
 }
 
-function toInterval(s: number, ctx: ScheduleContext): number {
-  const raw = Math.round(intervalFor(s, ctx.desiredRetention));
+function toInterval(s: number, ctx: ScheduleContext, factor = 1): number {
+  const raw = Math.round(intervalFor(s, ctx.desiredRetention) * factor);
   return clamp(raw, 1, maxInterval(ctx));
 }
 
@@ -88,11 +88,19 @@ export interface ScheduleResult {
   retrievability: number | null;
 }
 
-/** Schedule a card's first review (`card` null) or a subsequent one. */
-export function schedule(card: Pick<Card, 'stability' | 'difficulty' | 'lastReview' | 'reps'> | null, g: Rating, ctx: ScheduleContext): ScheduleResult {
+/**
+ * Schedule a card's first review (`card` null or never rated) or a subsequent one.
+ * `intervalFactor` shortens the next interval without changing the memory update (used for partial recall).
+ */
+export function schedule(
+  card: Pick<Card, 'stability' | 'difficulty' | 'lastReview' | 'reps'> | null,
+  g: Rating,
+  ctx: ScheduleContext,
+  intervalFactor = 1,
+): ScheduleResult {
   if (!card || card.reps === 0) {
     const s = W[g - 1];
-    return { stability: s, difficulty: initDifficulty(g), interval: toInterval(s, ctx), retrievability: null };
+    return { stability: s, difficulty: initDifficulty(g), interval: toInterval(s, ctx, intervalFactor), retrievability: null };
   }
   const t = daysBetween(card.lastReview, ctx.today);
   const r = retrievability(t, card.stability);
@@ -101,7 +109,7 @@ export function schedule(card: Pick<Card, 'stability' | 'difficulty' | 'lastRevi
   else if (g === 1) s = forgetStability(card.difficulty, card.stability, r);
   else s = recallStability(card.difficulty, card.stability, r, g);
   s = clamp(s, 0.1, 36500);
-  return { stability: s, difficulty: nextDifficulty(card.difficulty, g), interval: toInterval(s, ctx), retrievability: r };
+  return { stability: s, difficulty: nextDifficulty(card.difficulty, g), interval: toInterval(s, ctx, intervalFactor), retrievability: r };
 }
 
 export function previewIntervals(card: Card | null, ctx: ScheduleContext): Record<Rating, number> {

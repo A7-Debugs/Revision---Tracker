@@ -7,7 +7,9 @@ import { Badge } from '@/components/ui/Badge';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Stat } from '@/components/viz/Visuals';
 import { scoreColor } from '@/components/viz/colors';
-import { useData } from '@/lib/useData';
+import { useData, useMastery } from '@/lib/useData';
+import { rollup } from '@/engine/mastery';
+import { StatusChip } from '@/components/study/Mastery';
 import { setLearned, toggleWeak } from '@/lib/actions';
 import { chapterStats, fmt, pct } from '@/lib/analytics';
 import { cardRetention, formatInterval, isReviewed } from '@/lib/srs';
@@ -18,6 +20,7 @@ export default function ChapterDetail() {
   const { chapter } = useParams();
   const { hash } = useLocation();
   const d = useData();
+  const mastery = useMastery(d);
   const ch = d?.exam.chapterByNumber.get(Number(chapter));
 
   useEffect(() => {
@@ -25,7 +28,7 @@ export default function ChapterDetail() {
     document.getElementById(`sec-${hash.slice(1)}`)?.scrollIntoView({ block: 'start' });
   }, [d, hash]);
 
-  if (!d) return null;
+  if (!d || !mastery) return null;
   if (!ch) return <EmptyState icon={Brain} title="Chapter not found" />;
   const st = chapterStats(d).find((c) => c.number === ch.number)!;
 
@@ -34,7 +37,11 @@ export default function ChapterDetail() {
       <TopBar back title={`Ch ${ch.number}. ${ch.title}`} />
       <div className="px-4 py-3 space-y-3">
         <div className="grid grid-cols-3 gap-2">
-          <Stat label="Learned" value={`${Math.round((st.learned / st.subtopics) * 100)}%`} sub={`${st.learned}/${st.subtopics}`} />
+          <Stat
+            label="Mastery"
+            value={`${rollup(ch.sections.flatMap((x) => x.subtopics).map((t) => mastery.get(t.id)!)).score}`}
+            sub={`${st.learned}/${st.subtopics} learned`}
+          />
           <Stat label="Recall now" value={<span style={{ color: scoreColor(st.retention === null ? null : st.retention * 100) }}>{pct(st.retention)}</span>} sub={`${st.inReview} reviewed`} />
           <Stat label="Last quiz" value={pct(st.lastQuiz)} sub={st.quizAvg !== null ? `avg ${pct(st.quizAvg)}` : 'Log in Me tab'} />
         </div>
@@ -101,8 +108,9 @@ export default function ChapterDetail() {
                             <span className="text-base-500 tabular-nums mr-1.5">{t.code}</span>
                             {t.title}
                           </span>
+                          <StatusChip status={mastery.get(t.id)!.status} className="mr-1.5" />
                           {card && (
-                            <span className="block text-[10.5px] text-base-500 tabular-nums">
+                            <span className="text-[10.5px] text-base-500 tabular-nums">
                               {ret !== null ? (
                                 <>
                                   recall <span style={{ color: scoreColor(ret * 100) }}>{pct(ret)}</span> · lasts ~{formatInterval(Math.round(card.stability))}
