@@ -61,7 +61,8 @@ Why it's set up this way:
 ## Learning engine
 
 Pure, unit-tested modules in `src/engine` (see `docs/ROADMAP.md` for the audit and design):
-`grading` (5 review outcomes + confidence + recall time on top of FSRS), `priority` (forgetting risk, overdue,
+`grading` (5 review outcomes + confidence + recall time on top of FSRS; topic reviews group a section's due subtopics,
+adaptive target recall 85% → 90% in the last 8 weeks), `priority` (forgetting risk, overdue,
 weakness, first review, foundation, exam weighting), `workload` (daily review capacity and recovery mode),
 `mastery` (evidence-based statuses), `planner` (backward exam plan, schedule status, re-plan options) and `dayplan`.
 

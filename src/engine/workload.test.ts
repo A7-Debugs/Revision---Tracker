@@ -19,9 +19,14 @@ describe('review workload & recovery', () => {
     expect(w.backlog).toBe(30);
     expect(w.today).toHaveLength(6);
     expect(w.deferred).toHaveLength(24);
-    expect(w.today.map((x) => x.cardId)).toContain(cards[29].id); // weak item comes first
-    const scores = w.today.map((x) => x.priority.score);
-    expect(scores).toEqual([...scores].sort((a, b) => b - a));
+    expect(w.today.map((x) => x.cardId)).toContain(cards[29].id); // weak item makes the cut
+    // The chosen items are the 6 highest-priority ones…
+    const all = planReviews({ cards, today, weakIds: new Set([cards[29].id]), context: ctx, capacity: () => 99, minutesPerReview: 2, bundleDays: 0 });
+    const top6 = [...all.today].sort((a, b) => b.priority.score - a.priority.score).slice(0, 6).map((x) => x.cardId).sort();
+    expect(w.today.map((x) => x.cardId).sort()).toEqual(top6);
+    // …presented section by section (each section appears as one contiguous run).
+    const order = w.today.map((x) => x.sectionId);
+    expect(new Set(order).size).toBe(order.filter((x, i) => x !== order[i - 1]).length);
     expect(w.estMinutesToday).toBe(12);
   });
   it('spreads a 30-review backlog over about five study days', () => {
@@ -48,6 +53,24 @@ describe('review workload & recovery', () => {
     const w = planReviews({ cards: [...cards, ...stream], today, weakIds: new Set(), context: ctx, capacity: () => 3, minutesPerReview: 2 });
     expect(w.recovery!.clearsOn).toBeNull();
   });
+  it('brings forward siblings due soon when there is spare capacity', () => {
+    const sec = AA_IDS.filter((id) => id.startsWith('aa:24')); // section 2.4, 8 subtopics
+    const cards = [
+      card(sec[0], { due: today }),
+      card(sec[1], { due: addDays(today, 1) }),
+      card(sec[2], { due: addDays(today, 2) }),
+      card(sec[3], { due: addDays(today, 5) }), // too far ahead
+      card(AA_IDS[0], { due: addDays(today, 1) }), // different section
+    ];
+    const w = planReviews({ cards, today, weakIds: new Set(), context: ctx, capacity: () => 10, minutesPerReview: 2 });
+    expect(w.today.map((x) => x.cardId)).toEqual([sec[0], sec[1], sec[2]]);
+    expect(w.today.filter((x) => x.early)).toHaveLength(2);
+    expect(w.backlog).toBe(1); // bundled items aren't backlog
+    // No spare capacity → no bundling.
+    const tight = planReviews({ cards, today, weakIds: new Set(), context: ctx, capacity: () => 1, minutesPerReview: 2 });
+    expect(tight.today.map((x) => x.cardId)).toEqual([sec[0]]);
+  });
+
   it('keeps at least half of new learning during recovery', () => {
     expect(learningFactor({ recovery: null, capacityToday: 6 })).toBe(1);
     expect(learningFactor({ recovery: { days: 9, clearsOn: null, perDay: 6, overflow: 100 }, capacityToday: 6 })).toBe(0.5);

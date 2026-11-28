@@ -1,6 +1,6 @@
 import { db } from './db';
 import { newId, todayStr, addDays, daysBetween } from './id';
-import { schedule, type ScheduleContext } from './srs';
+import { schedule, targetRetention, type ScheduleContext } from './srs';
 import type { Card, Confidence, MockResult, Outcome, ReviewLog, Settings, StudySession, SubtopicState } from './types';
 import { isFailure, OUTCOME, outcomeOf } from '@/engine/grading';
 import { SECTION_BY_ID, SUBTOPIC_BY_ID } from '@/data/syllabus';
@@ -61,7 +61,8 @@ export async function rateCard(
 ): Promise<Card> {
   const t = SUBTOPIC_BY_ID.get(cardId)!;
   const def = OUTCOME[outcome];
-  const ctx: ScheduleContext = { today, examDate: settings.exams[t.exam].examDate, desiredRetention: settings.desiredRetention };
+  const examDate = settings.exams[t.exam].examDate;
+  const ctx: ScheduleContext = { today, examDate, desiredRetention: targetRetention(settings, examDate, today) };
   const existing = (await db.cards.get(cardId)) ?? newCard(cardId, addDays(today, -1));
   const res = schedule(existing, def.grade, ctx, def.intervalFactor);
   const card: Card = {

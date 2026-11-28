@@ -52,7 +52,20 @@ The app has no server. Options:
 
 Recommendation: **A first, then B** as an opt-in.
 
-## 3. Engine design (Phases 2–3)
+## 3. Review granularity decision (28 Nov 2026)
+
+Question: review whole topics (sections) instead of subtopics to cut the number of reviews?
+Measured on real data: a section review took 14.8 min vs 12.8 min for the same content as subtopic reviews
+(4.04 subtopics × 3.2 min), and a section card is reviewed at the pace of its weakest subtopic, which on current
+memory states means 1.6× the review load. Section cards would cost ~1.8× the review time.
+
+Chosen instead — keep subtopic-level scheduling, cut review time:
+- **Topic review screen**: due subtopics of one section are recalled together on one screen and graded individually.
+- **Sibling bundling**: with spare capacity, subtopics of the same section due within 2 days come along early.
+- **Adaptive target recall**: 85% while the exam is > 8 weeks away, 90% after (FSRS simulation: −23% reviews,
+  end recall 95% → 94%). Time per review is re-measured from the log, so any saving flows into more new learning.
+
+## 4. Engine design (Phases 2–3)
 
 All engine code is pure functions in `src/engine/*`, taking `today` as an argument (no hidden clocks), so it is unit-testable.
 Dates are local calendar days (`YYYY-MM-DD`), with arithmetic done at local noon so DST changes can't shift a day.

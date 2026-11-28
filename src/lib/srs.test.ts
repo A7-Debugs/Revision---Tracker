@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { intervalFor, maxInterval, retrievability, schedule } from './srs';
+import { intervalFor, maxInterval, retrievability, schedule, targetRetention } from './srs';
 import { addDays } from './id';
 
 const ctx = { today: '2026-11-23', examDate: '2027-06-07', desiredRetention: 0.9 };
@@ -32,5 +32,14 @@ describe('FSRS core', () => {
     expect(addDays('2027-05-01', r.interval) <= '2027-05-31').toBe(true);
     // 20 days out: everything cycles within 10 days.
     expect(schedule(c, 4, { ...ctx, today: '2027-05-18' }).interval).toBeLessThanOrEqual(10);
+  });
+
+  it('adaptive target recall: 85% far from the exam, 90% in the last 8 weeks, or a fixed choice', () => {
+    const s = { desiredRetention: 0.95 };
+    expect(targetRetention(s, '2027-06-07', '2026-11-28')).toBe(0.85);
+    expect(targetRetention(s, '2027-06-07', '2027-04-20')).toBe(0.9);
+    expect(targetRetention({ ...s, retentionMode: 'fixed' }, '2027-06-07', '2026-11-28')).toBe(0.95);
+    // Lower target → longer interval for the same memory.
+    expect(intervalFor(10, 0.85)).toBeGreaterThan(intervalFor(10, 0.9) * 1.5);
   });
 });

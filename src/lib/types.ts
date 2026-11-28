@@ -138,6 +138,11 @@ export interface Settings {
   unavailable?: UnavailablePeriod[];
   level: Level;
   levelSince: string;
-  desiredRetention: number; // 0.8..0.95
+  desiredRetention: number; // 0.8..0.95 — used when retentionMode is 'fixed'
+  /**
+   * 'adaptive' (default when absent): aim for 85% recall while the exam is more than 8 weeks away, 90% after.
+   * 'fixed': always use desiredRetention.
+   */
+  retentionMode?: 'adaptive' | 'fixed';
   startedAt: string;
 }

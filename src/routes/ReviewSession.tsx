@@ -6,7 +6,7 @@ import { Badge } from '@/components/ui/Badge';
 import { examSlice, useData, useDayPlan, type AppData } from '@/lib/useData';
 import { rateCard, toggleWeak } from '@/lib/actions';
 import { queueFor, pct } from '@/lib/analytics';
-import { cardRetention, formatInterval, isReviewed, schedule } from '@/lib/srs';
+import { cardRetention, formatInterval, isReviewed, schedule, targetRetention } from '@/lib/srs';
 import { OUTCOMES, OUTCOME } from '@/engine/grading';
 import { STATUS_TEXT } from '@/engine/planner';
 import type { DayPlan } from '@/engine/dayplan';
@@ -54,6 +54,26 @@ function pickCards(d: AppData, plan: DayPlan, params: URLSearchParams): string[]
   return plan.workload.today.map((x) => x.cardId);
 }
 
+/** Up to this many subtopics of one section are reviewed together on one screen. */
+const MAX_GROUP = 6;
+
+interface Unit {
+  ids: string[];
+  retest: boolean;
+}
+
+/** Consecutive subtopics from the same section become one unit (recall the topic once, grade each subtopic). */
+function toUnits(ids: string[]): Unit[] {
+  const units: Unit[] = [];
+  for (const id of ids) {
+    const sec = SUBTOPIC_BY_ID.get(id)?.sectionId;
+    const last = units.at(-1);
+    if (last && last.ids.length < MAX_GROUP && SUBTOPIC_BY_ID.get(last.ids[0])?.sectionId === sec) last.ids.push(id);
+    else units.push({ ids: [id], retest: false });
+  }
+  return units;
+}
+
 interface Done {
   id: string;
   outcome: Outcome;
@@ -65,7 +85,7 @@ interface Done {
 function Session({ d, plan }: { d: AppData; plan: DayPlan }) {
   const [params] = useSearchParams();
   // Snapshot once so ratings don't reshuffle the list mid-session. Incorrect items are appended once for a re-test.
-  const [queue, setQueue] = useState<{ id: string; retest: boolean }[]>(() => pickCards(d, plan, params).map((id) => ({ id, retest: false })));
+  const [queue, setQueue] = useState<Unit[]>(() => toUnits(pickCards(d, plan, params)));
   const [idx, setIdx] = useState(0);
   const [confidence, setConfidence] = useState<Confidence | null>(null);
   const [relearn, setRelearn] = useState(false);
@@ -80,7 +100,42 @@ function Session({ d, plan }: { d: AppData; plan: DayPlan }) {
 
   if (idx >= queue.length) return <Summary d={d} plan={plan} done={done} />;
 
-  const { id, retest } = queue[idx];
+  const unit = queue[idx];
+  const totalItems = queue.reduce((a, u) => a + u.ids.length, 0);
+  const progress = queue.slice(0, idx).reduce((a, u) => a + u.ids.length, 0);
+  const header = (
+    <header className="sticky top-0 z-20 bg-base-950/90 backdrop-blur-lg border-b border-base-800 safe-top">
+      <div className="mx-auto max-w-lg flex items-center gap-3 h-14 px-3">
+        <button onClick={() => setIdx(queue.length)} className="h-9 w-9 flex items-center justify-center rounded-lg text-base-300 hover:bg-base-800" aria-label="End session">
+          <X size={20} />
+        </button>
+        <div className="flex-1 h-1.5 rounded-full bg-base-800 overflow-hidden">
+          <div className="h-full bg-accent transition-all" style={{ width: `${(progress / totalItems) * 100}%` }} />
+        </div>
+        <span className="text-xs text-base-400 tabular-nums w-14 text-right">
+          {progress + 1}/{totalItems}
+        </span>
+      </div>
+    </header>
+  );
+
+  if (unit.ids.length > 1)
+    return (
+      <GroupStep
+        key={`${idx}-${unit.ids.join()}`}
+        d={d}
+        ids={unit.ids}
+        header={header}
+        onDone={(results, retests) => {
+          setDone((x) => [...x, ...results]);
+          if (retests.length) setQueue((q) => [...q, ...retests.map((r) => ({ ids: [r], retest: true }))]);
+          setIdx((i) => i + 1);
+        }}
+      />
+    );
+
+  const id = unit.ids[0];
+  const retest = unit.retest;
   const t = SUBTOPIC_BY_ID.get(id)!;
   const sec = SECTION_BY_ID.get(t.sectionId)!;
   const exam = examOf(t.exam);
@@ -88,7 +143,7 @@ function Session({ d, plan }: { d: AppData; plan: DayPlan }) {
   const card = d.allCards.find((c) => c.id === t.id) ?? null;
   const reviewed = card && isReviewed(card);
   const weak = !!d.allStates.find((x) => x.id === t.id)?.weak;
-  const ctx = { today: d.today, examDate: d.settings.exams[t.exam].examDate, desiredRetention: d.settings.desiredRetention };
+  const ctx = { today: d.today, examDate: d.settings.exams[t.exam].examDate, desiredRetention: targetRetention(d.settings, d.settings.exams[t.exam].examDate, d.today) };
   const quiz = ch.resources.find((r) => r.label.startsWith('Summary'));
   const practice = exam.reviewMode === 'practice';
   const revealed = confidence !== null;
@@ -106,7 +161,7 @@ function Session({ d, plan }: { d: AppData; plan: DayPlan }) {
       setDone((x) => [...x, { id: t.id, outcome: o, confidence, ms: recallMs.current, retest }]);
       if (OUTCOME[o].relearn && !retest) {
         // Re-learn now, then test it again at the end of this session.
-        setQueue((q) => [...q, { id: t.id, retest: true }]);
+        setQueue((q) => [...q, { ids: [t.id], retest: true }]);
         setRelearn(true);
       } else next();
     } finally {
@@ -122,19 +177,7 @@ function Session({ d, plan }: { d: AppData; plan: DayPlan }) {
 
   return (
     <div className="min-h-dvh flex flex-col bg-base-950">
-      <header className="sticky top-0 z-20 bg-base-950/90 backdrop-blur-lg border-b border-base-800 safe-top">
-        <div className="mx-auto max-w-lg flex items-center gap-3 h-14 px-3">
-          <button onClick={() => setIdx(queue.length)} className="h-9 w-9 flex items-center justify-center rounded-lg text-base-300 hover:bg-base-800" aria-label="End session">
-            <X size={20} />
-          </button>
-          <div className="flex-1 h-1.5 rounded-full bg-base-800 overflow-hidden">
-            <div className="h-full bg-accent transition-all" style={{ width: `${(idx / queue.length) * 100}%` }} />
-          </div>
-          <span className="text-xs text-base-400 tabular-nums w-12 text-right">
-            {idx + 1}/{queue.length}
-          </span>
-        </div>
-      </header>
+      {header}
 
       <main className="flex-1 mx-auto w-full max-w-lg px-4 py-5 space-y-4 animate-fade-in" key={`${t.id}-${retest}`}>
         <div>
@@ -311,6 +354,216 @@ function Row({ label, text, tone }: { label: string; text: string; tone?: 'warn'
     <div className="rounded-xl bg-base-900 border border-base-800 px-3.5 py-2.5">
       <p className="text-[11px] uppercase tracking-wide text-base-500 font-semibold">{label}</p>
       <p className={cn('mt-0.5 leading-relaxed', tone === 'warn' ? 'text-warn' : 'text-base-200')}>{text}</p>
+    </div>
+  );
+}
+
+const SHORT: Record<Outcome, string> = { incorrect: 'Incorrect', partial: 'Partial', difficult: 'Difficult', complete: 'Complete', easy: 'Easy' };
+
+/** Selected grade in a topic review: a solid fill so the choice reads at a glance. */
+const SELECTED: Record<Outcome, string> = {
+  incorrect: 'bg-danger border-danger text-base-950',
+  partial: 'bg-warn border-warn text-base-950',
+  difficult: 'bg-base-200 border-base-200 text-base-950',
+  complete: 'bg-accent border-accent text-base-950',
+  easy: 'bg-info border-info text-base-950',
+};
+
+/**
+ * Topic review: the due subtopics of one section on one screen. You recall the whole topic once (shared context,
+ * one look-up), then grade each subtopic separately, so each keeps its own schedule. Faster than separate cards,
+ * without a section card's weakest-subtopic-sets-the-pace penalty.
+ */
+function GroupStep({
+  d,
+  ids,
+  header,
+  onDone,
+}: {
+  d: AppData;
+  ids: string[];
+  header: React.ReactNode;
+  onDone: (results: Done[], retests: string[]) => void;
+}) {
+  const [confidence, setConfidence] = useState<Confidence | null>(null);
+  const [grades, setGrades] = useState<Record<string, Outcome>>({});
+  const [phase, setPhase] = useState<'recall' | 'grade' | 'relearn'>('recall');
+  const [busy, setBusy] = useState(false);
+  const [missed, setMissed] = useState<string[]>([]);
+  const [results, setResults] = useState<Done[]>([]);
+  const shownAt = useRef(Date.now());
+  const recallMs = useRef(0);
+
+  const first = SUBTOPIC_BY_ID.get(ids[0])!;
+  const sec = SECTION_BY_ID.get(first.sectionId)!;
+  const exam = examOf(first.exam);
+  const ch = exam.chapterByNumber.get(first.chapter)!;
+  const practice = exam.reviewMode === 'practice';
+  const allGraded = ids.every((id) => grades[id]);
+
+  const save = async (final: Record<string, Outcome>) => {
+    if (busy || !confidence) return;
+    setBusy(true);
+    try {
+      const per = recallMs.current / ids.length;
+      const out: Done[] = [];
+      for (const id of ids) {
+        await rateCard(id, final[id], d.settings, { confidence, recallMs: per });
+        out.push({ id, outcome: final[id], confidence, ms: per, retest: false });
+      }
+      const wrong = ids.filter((id) => OUTCOME[final[id]].relearn);
+      setResults(out);
+      if (wrong.length) {
+        setMissed(wrong);
+        setPhase('relearn');
+      } else onDone(out, []);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="min-h-dvh flex flex-col bg-base-950">
+      {header}
+      <main className="flex-1 mx-auto w-full max-w-lg px-4 py-5 space-y-4 animate-fade-in">
+        <div>
+          <p className="text-xs text-base-400">
+            {exam.code} · Ch {ch.number} · Topic review · {ids.length} subtopics
+          </p>
+          <h1 className="text-2xl font-bold text-base-50 mt-1">
+            <span className="text-base-500 mr-2 tabular-nums">{sec.code}</span>
+            {sec.title}
+          </h1>
+        </div>
+
+        {phase === 'recall' && (
+          <div className="rounded-2xl bg-base-900 border border-base-800 p-4 space-y-3">
+            <p className="text-xs font-semibold uppercase tracking-wide text-base-500">{practice ? 'Work each from memory' : 'Recall each of these'}</p>
+            <div className="space-y-1.5">
+              {ids.map((id) => {
+                const t = SUBTOPIC_BY_ID.get(id)!;
+                const weak = d.allStates.find((x) => x.id === id)?.weak;
+                return (
+                  <p key={id} className="text-sm text-base-100">
+                    <span className="text-base-500 tabular-nums mr-2">{t.code}</span>
+                    {t.title}
+                    {weak && <span className="ml-2 text-[10.5px] text-warn">weak</span>}
+                  </p>
+                );
+              })}
+            </div>
+            <p className="text-xs text-base-400 leading-relaxed">
+              {practice
+                ? 'Write the pro-forma or rule for each and work a quick example, then check.'
+                : 'Go through them in order, saying or writing the key points of each without looking. How they connect counts too.'}
+            </p>
+          </div>
+        )}
+
+        {phase === 'grade' && (
+          <div className="space-y-2.5">
+            {ids.map((id) => {
+              const t = SUBTOPIC_BY_ID.get(id)!;
+              return (
+                <div key={id} className="rounded-2xl bg-base-900 border border-base-800 p-3 space-y-2">
+                  <div className="flex items-start gap-2">
+                    <p className="text-sm text-base-100 flex-1">
+                      <span className="text-base-500 tabular-nums mr-2">{t.code}</span>
+                      {t.title}
+                    </p>
+                    <a href={hubUrl(exam, t.slug)} target="_blank" rel="noreferrer" className="h-7 w-7 shrink-0 flex items-center justify-center rounded-md text-base-300" aria-label="Open on Study Hub">
+                      <ExternalLink size={14} />
+                    </a>
+                  </div>
+                  <div className="grid grid-cols-5 gap-1">
+                    {OUTCOMES.map((o) => (
+                      <button
+                        key={o.id}
+                        onClick={() => setGrades((g) => ({ ...g, [id]: o.id }))}
+                        className={cn(
+                          'rounded-lg border py-1.5 text-[11px] font-semibold transition-colors',
+                          grades[id] === o.id ? SELECTED[o.id] : 'bg-base-850 border-base-800 text-base-400',
+                        )}
+                        aria-pressed={grades[id] === o.id}
+                      >
+                        {SHORT[o.id]}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+            <p className="text-[10.5px] text-base-500 text-center">Partial = some key points missing · Incorrect = had to look · Difficult = all there, hard work</p>
+          </div>
+        )}
+
+        {phase === 'relearn' && (
+          <div className="rounded-2xl bg-danger/8 border border-danger/30 p-4 space-y-3">
+            <p className="text-sm font-semibold text-base-50 flex items-center gap-2">
+              <RotateCcw size={15} className="text-danger" /> Re-learn {missed.length > 1 ? 'these' : 'this'} now
+            </p>
+            <p className="text-sm text-base-300 leading-relaxed">Read again, close, say the key points. Each comes back at the end of this session for a second try.</p>
+            {missed.map((id) => {
+              const t = SUBTOPIC_BY_ID.get(id)!;
+              return (
+                <a key={id} href={hubUrl(exam, t.slug)} target="_blank" rel="noreferrer" className="flex items-center justify-between rounded-xl bg-base-850 border border-base-700 px-3 py-2.5 text-sm text-base-100">
+                  {t.code} {t.title} <ExternalLink size={14} className="shrink-0" />
+                </a>
+              );
+            })}
+          </div>
+        )}
+      </main>
+
+      <footer className="sticky bottom-0 bg-base-950/95 backdrop-blur border-t border-base-800 safe-bottom">
+        <div className="mx-auto max-w-lg px-4 py-3">
+          {phase === 'recall' && (
+            <>
+              <p className="text-[11px] text-base-500 text-center mb-2">When you've been through them all, how sure are you?</p>
+              <div className="grid grid-cols-2 gap-2">
+                {(['unsure', 'sure'] as Confidence[]).map((c) => (
+                  <Button
+                    key={c}
+                    size="lg"
+                    variant={c === 'sure' ? 'primary' : 'secondary'}
+                    onClick={() => {
+                      recallMs.current = Date.now() - shownAt.current;
+                      setConfidence(c);
+                      setPhase('grade');
+                    }}
+                  >
+                    {c === 'sure' ? 'Sure — check' : 'Not sure — check'}
+                  </Button>
+                ))}
+              </div>
+            </>
+          )}
+          {phase === 'grade' && (
+            <div className="grid grid-cols-[1fr_1.4fr] gap-2">
+              <Button
+                size="lg"
+                variant="secondary"
+                disabled={busy}
+                onClick={() => {
+                  const all = Object.fromEntries(ids.map((id) => [id, grades[id] ?? 'complete'])) as Record<string, Outcome>;
+                  setGrades(all);
+                  save(all);
+                }}
+              >
+                Rest complete
+              </Button>
+              <Button size="lg" disabled={!allGraded || busy} onClick={() => save(grades)}>
+                Save {Object.keys(grades).length}/{ids.length}
+              </Button>
+            </div>
+          )}
+          {phase === 'relearn' && (
+            <Button size="lg" className="w-full" onClick={() => onDone(results, missed)}>
+              Re-read — continue <ArrowRight size={16} />
+            </Button>
+          )}
+        </div>
+      </footer>
     </div>
   );
 }

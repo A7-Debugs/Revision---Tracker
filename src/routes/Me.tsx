@@ -469,14 +469,21 @@ function SettingsCard({ d }: { d: AppData }) {
         <div>
           <label className="text-xs text-base-400 mb-1 block">Target recall</label>
           <Select
-            value={String(s.desiredRetention)}
-            onValueChange={(v) => updateSettings({ desiredRetention: Number(v) })}
+            value={s.retentionMode === 'fixed' ? String(s.desiredRetention) : 'adaptive'}
+            onValueChange={(v) =>
+              v === 'adaptive' ? updateSettings({ retentionMode: 'adaptive' }) : updateSettings({ retentionMode: 'fixed', desiredRetention: Number(v) })
+            }
             options={[
+              { value: 'adaptive', label: 'Adaptive — 85% until 8 weeks out, then 90% (recommended)' },
               { value: '0.85', label: '85% — fewer reviews' },
-              { value: '0.9', label: '90% — recommended' },
-              { value: '0.95', label: '95% — more reviews, stronger memory' },
+              { value: '0.9', label: '90% — more reviews' },
+              { value: '0.95', label: '95% — many more reviews' },
             ]}
           />
+          <p className="text-[11px] text-base-500 mt-1">
+            How likely you should be to remember an item when it comes up. Lower means longer gaps and fewer reviews. Adaptive saves about a quarter of review time while
+            the exam is far off, then tightens for the final stretch.
+          </p>
         </div>
 
         {EXAMS.filter((e) => e.hubBase).map((e) => (
